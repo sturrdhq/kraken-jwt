@@ -1,0 +1,441 @@
+import "std/clock"
+import "std/crypto"
+import { decode_base64_url, encode_base64_url } from "std/encoding"
+import "std/json"
+import "std/os"
+
+/// Key used to sign outgoing JWTs.
+pub enum SigningKey {
+    Secret([u8])
+    Ed25519Seed([u8; 32])
+
+    pub fn from_secret(secret: &str) -> SigningKey {
+        let mut bytes: [u8] = []
+        bytes.reserve(secret.len())
+        for b in secret.bytes() {
+            bytes.push(b)
+        }
+        return SigningKey.Secret(bytes)
+    }
+
+    pub fn from_ed25519_seed(seed: [u8; 32]) -> SigningKey {
+        return SigningKey.Ed25519Seed(seed)
+    }
+}
+
+/// Key used to verify incoming JWTs.
+pub enum VerifyingKey {
+    Secret([u8])
+    Ed25519Public([u8; 32])
+
+    pub fn from_secret(secret: &str) -> VerifyingKey {
+        let mut bytes: [u8] = []
+        bytes.reserve(secret.len())
+        for b in secret.bytes() {
+            bytes.push(b)
+        }
+        return VerifyingKey.Secret(bytes)
+    }
+
+    pub fn from_ed25519_public(public_key: [u8; 32]) -> VerifyingKey {
+        return VerifyingKey.Ed25519Public(public_key)
+    }
+}
+
+/// Verification rules enforced when decoding a JWT.
+pub struct Validation {
+    pub expected_alg: Algorithm
+    pub leeway_secs: int
+    pub validate_exp: bool
+    pub require_exp: bool
+    pub validate_nbf: bool
+    pub expected_iss: str?
+    pub expected_aud: str?
+    pub expected_sub: str?
+    pub now_secs: int?
+
+    /// Default validation for `alg`: checks `exp` and `nbf` when present, with 0s leeway.
+    pub fn new(alg: Algorithm) -> Validation {
+        return Validation(
+            expected_alg: alg,
+            leeway_secs: 0,
+            validate_exp: true,
+            require_exp: false,
+            validate_nbf: true,
+            expected_iss: none,
+            expected_aud: none,
+            expected_sub: none,
+            now_secs: none,
+        )
+    }
+
+    pub fn leeway(self, secs: int) -> Validation {
+        let mut next = self
+        next.leeway_secs = secs.max(0)
+        return next
+    }
+
+    pub fn require_exp(self) -> Validation {
+        let mut next = self
+        next.require_exp = true
+        return next
+    }
+
+    pub fn issuer(self, iss: &str) -> Validation {
+        let mut next = self
+        next.expected_iss = iss.copy()
+        return next
+    }
+
+    pub fn audience(self, aud: &str) -> Validation {
+        let mut next = self
+        next.expected_aud = aud.copy()
+        return next
+    }
+
+    pub fn subject(self, sub: &str) -> Validation {
+        let mut next = self
+        next.expected_sub = sub.copy()
+        return next
+    }
+
+    /// Fixes the verification clock (Unix seconds) for deterministic tests.
+    pub fn at_time(self, unix_secs: int) -> Validation {
+        let mut next = self
+        next.now_secs = unix_secs
+        return next
+    }
+}
+
+/// Verified JWT containing its decoded `Header` and `Claims`.
+pub struct Token {
+    pub header: Header
+    pub claims: Claims
+}
+
+/// Generates a cryptographically random 32-byte Ed25519 signing seed.
+pub fn generate_ed25519_seed() -> [u8; 32] {
+    let raw = os.random_bytes(32)
+    let mut seed: [u8; 32] = [0u8; 32]
+    let mut i = 0usize
+    while i < 32 && i < raw.len() {
+        seed[i] = raw[i]
+        i += 1
+    }
+    return seed
+}
+
+/// Derives the 32-byte Ed25519 public key from a 32-byte signing seed.
+pub fn ed25519_public_key(seed: &[u8; 32]) -> [u8; 32] {
+    return crypto.ed25519_public_key(seed)
+}
+
+/// Signs `header` and `claims` into a compact `header.payload.signature` JWT string.
+pub fn sign(header: &Header, claims: &Claims, key: &SigningKey) -> str fails JwtError {
+    let header_json = encode_header_json(header)
+    let payload_json = claims.to_json()
+
+    let h_b64 = encode_base64_url(header_json.bytes())
+    let p_b64 = encode_base64_url(payload_json.bytes())
+    let signing_input = f"{h_b64}.{p_b64}"
+
+    let sig_bytes = try compute_signature(&header.alg, signing_input.bytes(), key)
+    let s_b64 = encode_base64_url(&sig_bytes)
+    return f"{signing_input}.{s_b64}"
+}
+
+/// Shorthand for signing `claims` with `HS256` and a shared string secret.
+pub fn sign_hs256(claims: &Claims, secret: &str) -> str fails JwtError {
+    let key = SigningKey.from_secret(secret)
+    return try sign(&Header.new(Algorithm.Hs256), claims, &key)
+}
+
+/// Shorthand for signing `claims` with `HS512` and a shared string secret.
+pub fn sign_hs512(claims: &Claims, secret: &str) -> str fails JwtError {
+    let key = SigningKey.from_secret(secret)
+    return try sign(&Header.new(Algorithm.Hs512), claims, &key)
+}
+
+/// Shorthand for signing `claims` with `EdDSA` (Ed25519).
+pub fn sign_ed25519(claims: &Claims, seed: &[u8; 32]) -> str fails JwtError {
+    let mut seed_copy: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        seed_copy[i] = seed[i]
+    }
+    let key = SigningKey.from_ed25519_seed(seed_copy)
+    return try sign(&Header.new(Algorithm.EdDsa), claims, &key)
+}
+
+/// Decodes ONLY the JOSE header without verifying the signature (for looking up `kid`).
+/// Never trust claims from an unverified token.
+pub fn decode_unverified_header(token: &str) -> Header fails JwtError {
+    let parts = token.split(".")
+    if parts.len() != 3 {
+        fail JwtError.new(
+            JwtErrorKind.Malformed,
+            str("JWT must have exactly three dot-separated segments"),
+        )
+    }
+    let header_bytes = decode_base64_url(parts[0]) else {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header is not valid base64url"))
+    }
+    let header_text = header_bytes.text() else {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header is not valid UTF-8"))
+    }
+    return try parse_header_json(header_text)
+}
+
+/// Verifies a JWT's algorithm, signature (in constant time), and configured claim checks.
+pub fn verify(token: &str, key: &VerifyingKey, validation: &Validation) -> Token fails JwtError {
+    let parts = token.split(".")
+    if parts.len() != 3 {
+        fail JwtError.new(
+            JwtErrorKind.Malformed,
+            str("JWT must have exactly three dot-separated segments"),
+        )
+    }
+
+    let header_bytes = decode_base64_url(parts[0]) else {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header is not valid base64url"))
+    }
+    let header_text = header_bytes.text() else {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header is not valid UTF-8"))
+    }
+    let header = try parse_header_json(header_text)
+
+    if header.alg != validation.expected_alg {
+        fail JwtError.new(
+            JwtErrorKind.AlgorithmMismatch,
+            f"token algorithm '{header.alg.name()}' does not match expected '{validation.expected_alg.name()}'",
+        )
+    }
+
+    let sig_bytes = decode_base64_url(parts[2]) else {
+        fail JwtError.new(
+            JwtErrorKind.InvalidSignature,
+            str("JWT signature is not valid base64url"),
+        )
+    }
+    let signing_input = f"{parts[0]}.{parts[1]}"
+    let valid_sig = try verify_signature(&header.alg, signing_input.bytes(), &sig_bytes, key)
+    if !valid_sig {
+        fail JwtError.new(JwtErrorKind.InvalidSignature, str("JWT signature verification failed"))
+    }
+
+    let payload_bytes = decode_base64_url(parts[1]) else {
+        fail JwtError.new(JwtErrorKind.InvalidPayload, str("JWT payload is not valid base64url"))
+    }
+    let payload_text = payload_bytes.text() else {
+        fail JwtError.new(JwtErrorKind.InvalidPayload, str("JWT payload is not valid UTF-8"))
+    }
+    let claims = try Claims.from_json(payload_text)
+
+    try validate_claims(&claims, validation)
+    return Token(header: header, claims: claims)
+}
+
+/// Shorthand for verifying an `HS256` token with default `Validation`.
+pub fn verify_hs256(token: &str, secret: &str) -> Token fails JwtError {
+    let key = VerifyingKey.from_secret(secret)
+    let val = Validation.new(Algorithm.Hs256)
+    return try verify(token, &key, &val)
+}
+
+/// Shorthand for verifying an `EdDSA` (Ed25519) token with default `Validation`.
+pub fn verify_ed25519(token: &str, public_key: &[u8; 32]) -> Token fails JwtError {
+    let mut pk: [u8; 32] = [0u8; 32]
+    for i in 0..32 {
+        pk[i] = public_key[i]
+    }
+    let key = VerifyingKey.from_ed25519_public(pk)
+    let val = Validation.new(Algorithm.EdDsa)
+    return try verify(token, &key, &val)
+}
+
+fn encode_header_json(header: &Header) -> str {
+    if let kid = &header.kid {
+        return f"{{\"alg\":{json.stringify(header.alg.name())},\"typ\":{json.stringify(&header.typ)},\"kid\":{json.stringify(kid)}}}"
+    }
+    return f"{{\"alg\":{json.stringify(header.alg.name())},\"typ\":{json.stringify(&header.typ)}}}"
+}
+
+fn parse_header_json(text: &str) -> Header fails JwtError {
+    let obj: json.Json = json.parse(text) else err {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, f"invalid header JSON: {err}")
+    }
+    let alg_val = obj.get("alg") else {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header missing `alg`"))
+    }
+    let alg_str = alg_val.as_str() else {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header `alg` must be a string"))
+    }
+    let alg = Algorithm.parse(alg_str) else {
+        fail JwtError.new(
+            JwtErrorKind.UnsupportedAlgorithm,
+            f"unsupported JWT algorithm '{alg_str}'",
+        )
+    }
+    let typ = if let tv = obj.get("typ") { (tv.as_str() else "JWT").copy() } else { str("JWT") }
+    let kid: str? = if let kv = obj.get("kid") {
+        if let ks = kv.as_str() { ks.copy() } else { none }
+    } else {
+        none
+    }
+    return Header(alg: alg, typ: typ, kid: kid)
+}
+
+fn compute_signature(alg: &Algorithm, input: &[u8], key: &SigningKey) -> [u8] fails JwtError {
+    return when alg {
+        Hs256 {
+            when key {
+                Secret(sec) {
+                    let tag = crypto.hmac_sha256(sec, input)
+                    to_byte_list_32(&tag)
+                }
+                Ed25519Seed(_) {
+                    fail JwtError.new(JwtErrorKind.InvalidKey, str("HS256 requires a Secret key"))
+                }
+            }
+        }
+        Hs512 {
+            when key {
+                Secret(sec) {
+                    let tag = crypto.hmac_sha512(sec, input)
+                    to_byte_list_64(&tag)
+                }
+                Ed25519Seed(_) {
+                    fail JwtError.new(JwtErrorKind.InvalidKey, str("HS512 requires a Secret key"))
+                }
+            }
+        }
+        EdDsa {
+            when key {
+                Ed25519Seed(seed) {
+                    let sig = crypto.ed25519_sign(&seed, input)
+                    to_byte_list_64(&sig)
+                }
+                Secret(_) {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidKey,
+                        str("EdDSA requires an Ed25519Seed key"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn verify_signature(
+    alg: &Algorithm,
+    input: &[u8],
+    sig: &[u8],
+    key: &VerifyingKey,
+) -> bool fails JwtError {
+    return when alg {
+        Hs256 {
+            when key {
+                Secret(sec) { crypto.hmac_sha256_verify(sec, input, sig) }
+                Ed25519Public(_) {
+                    fail JwtError.new(JwtErrorKind.InvalidKey, str("HS256 requires a Secret key"))
+                }
+            }
+        }
+        Hs512 {
+            when key {
+                Secret(sec) { crypto.hmac_sha512_verify(sec, input, sig) }
+                Ed25519Public(_) {
+                    fail JwtError.new(JwtErrorKind.InvalidKey, str("HS512 requires a Secret key"))
+                }
+            }
+        }
+        EdDsa {
+            when key {
+                Ed25519Public(pub_key) {
+                    if sig.len() != 64 {
+                        return false
+                    }
+                    let mut sig64: [u8; 64] = [0u8; 64]
+                    for i in 0..64 {
+                        sig64[i] = sig[i]
+                    }
+                    crypto.ed25519_verify(&pub_key, input, &sig64)
+                }
+                Secret(_) {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidKey,
+                        str("EdDSA requires an Ed25519Public key"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn validate_claims(claims: &Claims, val: &Validation) fails JwtError {
+    let now = val.now_secs else (clock.now_ms() / 1000)
+
+    if val.require_exp && claims.exp.is_none() {
+        fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `exp` claim"))
+    }
+    if val.validate_exp {
+        if let exp = claims.exp {
+            if now - val.leeway_secs >= exp {
+                fail JwtError.new(JwtErrorKind.Expired, str("token has expired"))
+            }
+        }
+    }
+    if val.validate_nbf {
+        if let nbf = claims.nbf {
+            if now + val.leeway_secs < nbf {
+                fail JwtError.new(JwtErrorKind.NotYetValid, str("token is not yet valid (`nbf`)"))
+            }
+        }
+    }
+    if let want_iss = &val.expected_iss {
+        let got = &claims.iss else {
+            fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `iss` claim"))
+        }
+        if got != want_iss {
+            fail JwtError.new(
+                JwtErrorKind.ClaimMismatch,
+                f"issuer mismatch: expected '{want_iss}', got '{got}'",
+            )
+        }
+    }
+    if let want_aud = &val.expected_aud {
+        let got = &claims.aud else {
+            fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `aud` claim"))
+        }
+        if got != want_aud {
+            fail JwtError.new(
+                JwtErrorKind.ClaimMismatch,
+                f"audience mismatch: expected '{want_aud}', got '{got}'",
+            )
+        }
+    }
+    if let want_sub = &val.expected_sub {
+        let got = &claims.sub else {
+            fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `sub` claim"))
+        }
+        if got != want_sub {
+            fail JwtError.new(
+                JwtErrorKind.ClaimMismatch,
+                f"subject mismatch: expected '{want_sub}', got '{got}'",
+            )
+        }
+    }
+}
+
+fn to_byte_list_32(arr: &[u8; 32]) -> [u8] {
+    let mut out: [u8] = []
+    out.reserve(32)
+    for b in arr { out.push(b) }
+    return out
+}
+
+fn to_byte_list_64(arr: &[u8; 64]) -> [u8] {
+    let mut out: [u8] = []
+    out.reserve(64)
+    for b in arr { out.push(b) }
+    return out
+}

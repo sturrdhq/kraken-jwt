@@ -1,0 +1,73 @@
+/// Supported JWT signing algorithms. `"none"` is intentionally rejected.
+pub enum Algorithm {
+    Hs256
+    Hs512
+    EdDsa
+
+    pub fn name(&self) -> &str {
+        return when self {
+            Hs256 { "HS256" }
+            Hs512 { "HS512" }
+            EdDsa { "EdDSA" }
+        }
+    }
+
+    pub fn parse(text: &str) -> Algorithm? {
+        return when text {
+            "HS256" { Algorithm.Hs256 }
+            "HS512" { Algorithm.Hs512 }
+            "EdDSA" { Algorithm.EdDsa }
+            _ { none }
+        }
+    }
+}
+
+impl Debug for Algorithm {
+    fn string(&self) -> str { return self.name().copy() }
+}
+
+/// Category of a JWT signing or verification failure.
+pub enum JwtErrorKind {
+    Malformed
+    InvalidHeader
+    InvalidPayload
+    UnsupportedAlgorithm
+    AlgorithmMismatch
+    InvalidKey
+    InvalidSignature
+    Expired
+    NotYetValid
+    MissingClaim
+    ClaimMismatch
+}
+
+/// Structured JWT error with a machine-readable `kind` and human-readable `message`.
+pub struct JwtError {
+    pub kind: JwtErrorKind
+    pub message: str
+
+    pub fn new(kind: JwtErrorKind, message: str) -> JwtError {
+        return JwtError(kind: kind, message: message)
+    }
+}
+
+impl Debug for JwtError {
+    fn string(&self) -> str { return self.message.copy() }
+}
+
+/// Decoded or outgoing JOSE header.
+pub struct Header {
+    pub alg: Algorithm
+    pub typ: str
+    pub kid: str?
+
+    pub fn new(alg: Algorithm) -> Header {
+        return Header(alg: alg, typ: str("JWT"), kid: none)
+    }
+
+    pub fn with_kid(self, kid: &str) -> Header {
+        let mut next = self
+        next.kid = kid.copy()
+        return next
+    }
+}

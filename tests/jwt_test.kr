@@ -1,0 +1,145 @@
+import "jwt"
+import {
+    Algorithm,
+    Claims,
+    Header,
+    JwtError,
+    JwtErrorKind,
+    SigningKey,
+    Validation,
+    VerifyingKey,
+} from "jwt"
+import { encode_base64_url } from "std/encoding"
+
+fn verify_err(token: &str, key: &VerifyingKey, val: &Validation) -> JwtError? {
+    let _ = jwt.verify(token, key, val) else err { return err }
+    return none
+}
+
+test "HS256 sign and verify roundtrip with custom claims" {
+    let claims = Claims
+        .new()
+        .sub("user-42")
+        .iss("kraken-auth")
+        .aud("api")
+        .exp(2000000000)
+        .nbf(1000000000)
+        .set_str("role", "admin")
+        .set_int("org_id", 7)
+        .set_bool("verified", true)
+
+    let token = jwt.sign_hs256(&claims, "super-secret-key") else err {
+        assert(false, f"sign failed: {err}")
+        return
+    }
+    assert(token.split(".").len() == 3)
+
+    let key = VerifyingKey.from_secret("super-secret-key")
+    let val = Validation
+        .new(Algorithm.Hs256)
+        .issuer("kraken-auth")
+        .audience("api")
+        .subject("user-42")
+        .require_exp()
+        .at_time(1500000000)
+
+    let verified = jwt.verify(&token, &key, &val) else err {
+        assert(false, f"verify failed: {err}")
+        return
+    }
+    assert(verified.header.alg == Algorithm.Hs256)
+    assert((verified.claims.sub else "") == "user-42")
+    assert((verified.claims.get_str("role") else "") == "admin")
+    assert((verified.claims.get_int("org_id") else 0) == 7)
+    assert(verified.claims.get_bool("verified") else false)
+}
+
+test "EdDSA (Ed25519) sign, kid lookup, and verify" {
+    let seed = jwt.generate_ed25519_seed()
+    let pub_key = jwt.ed25519_public_key(&seed)
+
+    let hdr = Header.new(Algorithm.EdDsa).with_kid("key-2027-a")
+    let claims = Claims.new().sub("ada").expires_in(3600)
+
+    let token = jwt.sign(&hdr, &claims, &SigningKey.from_ed25519_seed(seed)) else err {
+        assert(false, f"ed25519 sign failed: {err}")
+        return
+    }
+
+    let unverified_hdr = jwt.decode_unverified_header(&token) else _ {
+        assert(false)
+        return
+    }
+    assert((unverified_hdr.kid else "") == "key-2027-a")
+    assert(unverified_hdr.alg == Algorithm.EdDsa)
+
+    let ok = jwt.verify_ed25519(&token, &pub_key) else err {
+        assert(false, f"ed25519 verify failed: {err}")
+        return
+    }
+    assert((ok.claims.sub else "") == "ada")
+
+    // Wrong key fails signature check
+    let other_seed = jwt.generate_ed25519_seed()
+    let other_pub = jwt.ed25519_public_key(&other_seed)
+    let err = verify_err(
+        &token,
+        &VerifyingKey.from_ed25519_public(other_pub),
+        &Validation.new(Algorithm.EdDsa),
+    ) else {
+        assert(false, "expected invalid signature")
+        return
+    }
+    assert(err.kind == JwtErrorKind.InvalidSignature)
+}
+
+test "expiration, nbf, leeway, tampering, and alg=none rejection" {
+    let claims = Claims.new().sub("bob").exp(1000).nbf(900)
+    let token = jwt.sign_hs256(&claims, "secret") else _ {
+        assert(false)
+        return
+    }
+    let key = VerifyingKey.from_secret("secret")
+
+    // Expired at t=1005 with 0 leeway
+    let exp_err = verify_err(&token, &key, &Validation.new(Algorithm.Hs256).at_time(1005)) else {
+        assert(false)
+        return
+    }
+    assert(exp_err.kind == JwtErrorKind.Expired)
+
+    // Accepted at t=1005 with 10s leeway
+    let ok_leeway = jwt.verify(
+        &token,
+        &key,
+        &Validation.new(Algorithm.Hs256).leeway(10).at_time(1005),
+    ) else err {
+        assert(false, f"leeway should allow: {err}")
+        return
+    }
+    assert((ok_leeway.claims.sub else "") == "bob")
+
+    // Not yet valid at t=850
+    let nbf_err = verify_err(&token, &key, &Validation.new(Algorithm.Hs256).at_time(850)) else {
+        assert(false)
+        return
+    }
+    assert(nbf_err.kind == JwtErrorKind.NotYetValid)
+
+    // Algorithm mismatch (token is HS256, verifier expects HS512)
+    let alg_err = verify_err(&token, &key, &Validation.new(Algorithm.Hs512).at_time(950)) else {
+        assert(false)
+        return
+    }
+    assert(alg_err.kind == JwtErrorKind.AlgorithmMismatch)
+
+    // Reject alg=none attack token
+    let none_hdr = encode_base64_url("{\"alg\":\"none\",\"typ\":\"JWT\"}".bytes())
+    let none_pay = encode_base64_url("{\"sub\":\"admin\"}".bytes())
+    let forged = f"{none_hdr}.{none_pay}."
+    let forged_err = verify_err(&forged, &key, &Validation.new(Algorithm.Hs256)) else {
+        assert(false)
+        return
+    }
+    assert(forged_err.kind == JwtErrorKind.UnsupportedAlgorithm)
+}

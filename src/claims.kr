@@ -1,0 +1,278 @@
+import "std/clock"
+import "std/json"
+
+/// Custom typed claim value stored alongside standard JWT claims.
+pub enum ClaimValue {
+    Text(str)
+    Int(int)
+    Float(float)
+    Bool(bool)
+    Null
+}
+
+/// Registered RFC 7519 claims plus typed custom claims.
+pub struct Claims {
+    pub sub: str?
+    pub iss: str?
+    pub aud: str?
+    pub exp: int?
+    pub nbf: int?
+    pub iat: int?
+    pub jti: str?
+    pub custom: [str: ClaimValue]
+
+    pub fn new() -> Claims {
+        return Claims(
+            sub: none,
+            iss: none,
+            aud: none,
+            exp: none,
+            nbf: none,
+            iat: none,
+            jti: none,
+            custom: [:],
+        )
+    }
+
+    pub fn sub(self, value: &str) -> Claims {
+        let mut next = self
+        next.sub = value.copy()
+        return next
+    }
+
+    pub fn iss(self, value: &str) -> Claims {
+        let mut next = self
+        next.iss = value.copy()
+        return next
+    }
+
+    pub fn aud(self, value: &str) -> Claims {
+        let mut next = self
+        next.aud = value.copy()
+        return next
+    }
+
+    pub fn jti(self, value: &str) -> Claims {
+        let mut next = self
+        next.jti = value.copy()
+        return next
+    }
+
+    pub fn exp(self, unix_secs: int) -> Claims {
+        let mut next = self
+        next.exp = unix_secs
+        return next
+    }
+
+    pub fn nbf(self, unix_secs: int) -> Claims {
+        let mut next = self
+        next.nbf = unix_secs
+        return next
+    }
+
+    pub fn iat(self, unix_secs: int) -> Claims {
+        let mut next = self
+        next.iat = unix_secs
+        return next
+    }
+
+    /// Sets `iat` to the current UTC Unix timestamp (seconds) and `exp` to `iat + ttl_secs`.
+    pub fn expires_in(self, ttl_secs: int) -> Claims {
+        let now = clock.now_ms() / 1000
+        let mut next = self
+        next.iat = now
+        next.exp = now + ttl_secs
+        return next
+    }
+
+    pub fn set_str(self, key: &str, value: &str) -> Claims {
+        let mut next = self
+        next.custom[key.copy()] = ClaimValue.Text(value.copy())
+        return next
+    }
+
+    pub fn set_int(self, key: &str, value: int) -> Claims {
+        let mut next = self
+        next.custom[key.copy()] = ClaimValue.Int(value)
+        return next
+    }
+
+    pub fn set_float(self, key: &str, value: float) -> Claims {
+        let mut next = self
+        next.custom[key.copy()] = ClaimValue.Float(value)
+        return next
+    }
+
+    pub fn set_bool(self, key: &str, value: bool) -> Claims {
+        let mut next = self
+        next.custom[key.copy()] = ClaimValue.Bool(value)
+        return next
+    }
+
+    pub fn get_str(&self, key: &str) -> &str? from self {
+        let val = self.custom.get(key) else { return none }
+        return when val {
+            Text(s) { s }
+            _ { none }
+        }
+    }
+
+    pub fn get_int(&self, key: &str) -> int? {
+        let val = self.custom.get(key) else { return none }
+        return when val {
+            Int(n) { n }
+            _ { none }
+        }
+    }
+
+    pub fn get_float(&self, key: &str) -> float? {
+        let val = self.custom.get(key) else { return none }
+        return when val {
+            Float(n) { n }
+            Int(n) { n as float }
+            _ { none }
+        }
+    }
+
+    pub fn get_bool(&self, key: &str) -> bool? {
+        let val = self.custom.get(key) else { return none }
+        return when val {
+            Bool(b) { b }
+            _ { none }
+        }
+    }
+
+    pub fn to_json(&self) -> str {
+        let mut out = str("{")
+        let mut first = true
+        if let v = &self.sub {
+            append_json_pair(&mut out, &mut first, "sub", &json.stringify(v))
+        }
+        if let v = &self.iss {
+            append_json_pair(&mut out, &mut first, "iss", &json.stringify(v))
+        }
+        if let v = &self.aud {
+            append_json_pair(&mut out, &mut first, "aud", &json.stringify(v))
+        }
+        if let v = self.exp {
+            append_json_pair(&mut out, &mut first, "exp", &f"{v}")
+        }
+        if let v = self.nbf {
+            append_json_pair(&mut out, &mut first, "nbf", &f"{v}")
+        }
+        if let v = self.iat {
+            append_json_pair(&mut out, &mut first, "iat", &f"{v}")
+        }
+        if let v = &self.jti {
+            append_json_pair(&mut out, &mut first, "jti", &json.stringify(v))
+        }
+        for k, val in &self.custom {
+            let encoded = when val {
+                Text(s) { json.stringify(s) }
+                Int(n) { f"{n}" }
+                Float(n) { n.is_finite() ? f"{n}" : str("null") }
+                Bool(b) { b ? str("true") : str("false") }
+                Null { str("null") }
+            }
+            append_json_pair(&mut out, &mut first, k, &encoded)
+        }
+        out.push('}')
+        return out
+    }
+
+    pub fn from_json(text: &str) -> Claims fails JwtError {
+        let parsed: json.Json = json.parse(text) else err {
+            fail JwtError.new(JwtErrorKind.InvalidPayload, f"invalid claims JSON: {err}")
+        }
+        let entries = parsed.as_object() else {
+            fail JwtError.new(JwtErrorKind.InvalidPayload, str("JWT payload must be a JSON object"))
+        }
+        let mut claims = Claims.new()
+        for entry in entries {
+            let k = &entry.name
+            let v = &entry.value
+            if k == "sub" {
+                let s = v.as_str() else {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidPayload,
+                        str("`sub` claim must be a string"),
+                    )
+                }
+                claims.sub = s.copy()
+            } else if k == "iss" {
+                let s = v.as_str() else {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidPayload,
+                        str("`iss` claim must be a string"),
+                    )
+                }
+                claims.iss = s.copy()
+            } else if k == "aud" {
+                let s = v.as_str() else {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidPayload,
+                        str("`aud` claim must be a string"),
+                    )
+                }
+                claims.aud = s.copy()
+            } else if k == "jti" {
+                let s = v.as_str() else {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidPayload,
+                        str("`jti` claim must be a string"),
+                    )
+                }
+                claims.jti = s.copy()
+            } else if k == "exp" {
+                let n = v.as_int() else {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidPayload,
+                        str("`exp` claim must be an integer"),
+                    )
+                }
+                claims.exp = n
+            } else if k == "nbf" {
+                let n = v.as_int() else {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidPayload,
+                        str("`nbf` claim must be an integer"),
+                    )
+                }
+                claims.nbf = n
+            } else if k == "iat" {
+                let n = v.as_int() else {
+                    fail JwtError.new(
+                        JwtErrorKind.InvalidPayload,
+                        str("`iat` claim must be an integer"),
+                    )
+                }
+                claims.iat = n
+            } else {
+                if let s = v.as_str() {
+                    claims.custom[k.copy()] = ClaimValue.Text(s.copy())
+                } else if let b = v.as_bool() {
+                    claims.custom[k.copy()] = ClaimValue.Bool(b)
+                } else if let n = v.as_int() {
+                    claims.custom[k.copy()] = ClaimValue.Int(n)
+                } else if let f = v.as_num() {
+                    claims.custom[k.copy()] = ClaimValue.Float(f)
+                } else if v.is_null() {
+                    claims.custom[k.copy()] = ClaimValue.Null
+                } else {
+                    claims.custom[k.copy()] = ClaimValue.Text(v.to_text())
+                }
+            }
+        }
+        return claims
+    }
+}
+
+fn append_json_pair(out: &mut str, first: &mut bool, key: &str, encoded_value: &str) {
+    if !(*first) {
+        out.push(',')
+    }
+    *first = false
+    out.push_str(&json.stringify(key))
+    out.push(':')
+    out.push_str(encoded_value)
+}
