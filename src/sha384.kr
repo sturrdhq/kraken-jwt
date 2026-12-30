@@ -1,0 +1,197 @@
+import "std/crypto"
+
+fn rotr64(x: u64, n: u64) -> u64 {
+    return (x >> n) | (x << (64u64 - n))
+}
+
+/// Computes the FIPS 180-4 SHA-384 digest (48 bytes).
+pub fn sha384(data: &[u8]) -> [u8; 48] {
+    let k_tbl: [u64; 80] = [
+        0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
+        0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
+        0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
+        0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
+        0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
+        0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
+        0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
+        0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
+        0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
+        0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
+        0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
+        0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
+        0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
+        0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
+        0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
+        0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
+        0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
+        0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
+        0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
+        0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
+    ]
+
+    let mut msg: [u8] = []
+    msg.reserve(data.len() + 144)
+    for b in data { msg.push(b) }
+    msg.push(0x80u8)
+    while msg.len() % 128 != 112 {
+        msg.push(0u8)
+    }
+
+    let len_u64 = data.len() as u64
+    let bit_hi = len_u64 >> 61u64
+    let bit_lo = len_u64 << 3u64
+    push_be64(&mut msg, bit_hi)
+    push_be64(&mut msg, bit_lo)
+
+    let mut h0: u64 = 0xcbbb9d5dc1059ed8u64
+    let mut h1: u64 = 0x629a292a367cd507u64
+    let mut h2: u64 = 0x9159015a3070dd17u64
+    let mut h3: u64 = 0x152fecd8f70e5939u64
+    let mut h4: u64 = 0x67332667ffc00b31u64
+    let mut h5: u64 = 0x8eb44a8768581511u64
+    let mut h6: u64 = 0xdb0c2e0d64f98fa7u64
+    let mut h7: u64 = 0x47b5481dbefa4fa4u64
+
+    let mut w: [u64; 80] = [0u64; 80]
+    let mut offset = 0usize
+    while offset < msg.len() {
+        let mut i = 0usize
+        while i < 16 {
+            let p = offset + i * 8
+            w[i] = ((msg[p] as u64) << 56u64) |
+                ((msg[p + 1] as u64) << 48u64) |
+                ((msg[p + 2] as u64) << 40u64) |
+                ((msg[p + 3] as u64) << 32u64) |
+                ((msg[p + 4] as u64) << 24u64) |
+                ((msg[p + 5] as u64) << 16u64) |
+                ((msg[p + 6] as u64) << 8u64) |
+                (msg[p + 7] as u64)
+            i += 1
+        }
+        while i < 80 {
+            let s0 = rotr64(w[i - 15], 1u64) ^ rotr64(w[i - 15], 8u64) ^ (w[i - 15] >> 7u64)
+            let s1 = rotr64(w[i - 2], 19u64) ^ rotr64(w[i - 2], 61u64) ^ (w[i - 2] >> 6u64)
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1)
+            i += 1
+        }
+
+        let mut a = h0
+        let mut b = h1
+        let mut c = h2
+        let mut d = h3
+        let mut e = h4
+        let mut f = h5
+        let mut g = h6
+        let mut h = h7
+
+        let mut r = 0usize
+        while r < 80 {
+            let s1 = rotr64(e, 14u64) ^ rotr64(e, 18u64) ^ rotr64(e, 41u64)
+            let ch = (e & f) ^ ((~e) & g)
+            let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k_tbl[r]).wrapping_add(w[r])
+            let s0 = rotr64(a, 28u64) ^ rotr64(a, 34u64) ^ rotr64(a, 39u64)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0.wrapping_add(maj)
+
+            h = g
+            g = f
+            f = e
+            e = d.wrapping_add(t1)
+            d = c
+            c = b
+            b = a
+            a = t1.wrapping_add(t2)
+            r += 1
+        }
+
+        h0 = h0.wrapping_add(a)
+        h1 = h1.wrapping_add(b)
+        h2 = h2.wrapping_add(c)
+        h3 = h3.wrapping_add(d)
+        h4 = h4.wrapping_add(e)
+        h5 = h5.wrapping_add(f)
+        h6 = h6.wrapping_add(g)
+        h7 = h7.wrapping_add(h)
+        offset += 128
+    }
+
+    let mut out: [u8; 48] = [0u8; 48]
+    write_be64_arr(&mut out, 0, h0)
+    write_be64_arr(&mut out, 8, h1)
+    write_be64_arr(&mut out, 16, h2)
+    write_be64_arr(&mut out, 24, h3)
+    write_be64_arr(&mut out, 32, h4)
+    write_be64_arr(&mut out, 40, h5)
+    return out
+}
+
+fn push_be64(out: &mut [u8], v: u64) {
+    out.push(((v >> 56u64) & 0xffu64) as u8)
+    out.push(((v >> 48u64) & 0xffu64) as u8)
+    out.push(((v >> 40u64) & 0xffu64) as u8)
+    out.push(((v >> 32u64) & 0xffu64) as u8)
+    out.push(((v >> 24u64) & 0xffu64) as u8)
+    out.push(((v >> 16u64) & 0xffu64) as u8)
+    out.push(((v >> 8u64) & 0xffu64) as u8)
+    out.push((v & 0xffu64) as u8)
+}
+
+fn write_be64_arr(out: &mut [u8; 48], at: usize, v: u64) {
+    out[at] = ((v >> 56u64) & 0xffu64) as u8
+    out[at + 1] = ((v >> 48u64) & 0xffu64) as u8
+    out[at + 2] = ((v >> 40u64) & 0xffu64) as u8
+    out[at + 3] = ((v >> 32u64) & 0xffu64) as u8
+    out[at + 4] = ((v >> 24u64) & 0xffu64) as u8
+    out[at + 5] = ((v >> 16u64) & 0xffu64) as u8
+    out[at + 6] = ((v >> 8u64) & 0xffu64) as u8
+    out[at + 7] = (v & 0xffu64) as u8
+}
+
+/// Computes RFC 2104 / RFC 4231 HMAC-SHA384 (48 bytes).
+pub fn hmac_sha384(key: &[u8], data: &[u8]) -> [u8; 48] {
+    let mut k_block: [u8; 128] = [0u8; 128]
+    if key.len() > 128 {
+        let hashed = sha384(key)
+        for i in 0..48 {
+            k_block[i] = hashed[i]
+        }
+    } else {
+        let mut i = 0usize
+        while i < key.len() {
+            k_block[i] = key[i]
+            i += 1
+        }
+    }
+
+    let mut inner_in: [u8] = []
+    inner_in.reserve(128 + data.len())
+    for i in 0..128 {
+        inner_in.push(k_block[i] ^ 0x36u8)
+    }
+    for b in data {
+        inner_in.push(b)
+    }
+    let inner_hash = sha384(&inner_in)
+
+    let mut outer_in: [u8] = []
+    outer_in.reserve(128 + 48)
+    for i in 0..128 {
+        outer_in.push(k_block[i] ^ 0x5cu8)
+    }
+    for b in inner_hash {
+        outer_in.push(b)
+    }
+    return sha384(&outer_in)
+}
+
+/// Verifies an HMAC-SHA384 tag in constant time.
+pub fn hmac_sha384_verify(key: &[u8], data: &[u8], sig: &[u8]) -> bool {
+    if sig.len() != 48 {
+        return false
+    }
+    let expected = hmac_sha384(key, data)
+    let mut exp_list: [u8] = []
+    exp_list.reserve(48)
+    for b in expected { exp_list.push(b) }
+    return crypto.constant_time_eq(&exp_list, sig)
+}

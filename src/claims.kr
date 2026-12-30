@@ -8,13 +8,15 @@ pub enum ClaimValue {
     Float(float)
     Bool(bool)
     Null
+    Json(json.Json)
 }
 
-/// Registered RFC 7519 claims plus typed custom claims.
+/// Registered RFC 7519 claims (including single or multi-audience `aud`) plus typed & nested JSON custom claims.
 pub struct Claims {
     pub sub: str?
     pub iss: str?
     pub aud: str?
+    pub audiences: [str]
     pub exp: int?
     pub nbf: int?
     pub iat: int?
@@ -26,6 +28,7 @@ pub struct Claims {
             sub: none,
             iss: none,
             aud: none,
+            audiences: [],
             exp: none,
             nbf: none,
             iat: none,
@@ -46,10 +49,40 @@ pub struct Claims {
         return next
     }
 
+    /// Sets a single audience (`"aud": "api"`).
     pub fn aud(self, value: &str) -> Claims {
         let mut next = self
         next.aud = value.copy()
+        next.audiences = [value.copy()]
         return next
+    }
+
+    /// Sets multiple audiences (`"aud": ["api", "web"]` per RFC 7519 Section 4.1.3).
+    pub fn aud_many(self, values: &[&str]) -> Claims {
+        let mut next = self
+        let mut list: [str] = []
+        list.reserve(values.len())
+        for v in values {
+            list.push(v.copy())
+        }
+        next.aud = list.is_empty() ? none : list[0].copy()
+        next.audiences = list
+        return next
+    }
+
+    /// Returns `true` if `target` is listed in `aud` / `audiences`.
+    pub fn has_audience(&self, target: &str) -> bool {
+        for a in &self.audiences {
+            if a == target {
+                return true
+            }
+        }
+        if let single = &self.aud {
+            if single == target {
+                return true
+            }
+        }
+        return false
     }
 
     pub fn jti(self, value: &str) -> Claims {
@@ -109,10 +142,18 @@ pub struct Claims {
         return next
     }
 
+    /// Stores an arbitrary nested JSON value (object, array, or scalar) as a custom claim.
+    pub fn set_json(self, key: &str, value: json.Json) -> Claims {
+        let mut next = self
+        next.custom[key.copy()] = ClaimValue.Json(value)
+        return next
+    }
+
     pub fn get_str(&self, key: &str) -> &str? from self {
         let val = self.custom.get(key) else { return none }
         return when val {
             Text(s) { s }
+            Json(j) { j.as_str() }
             _ { none }
         }
     }
@@ -121,6 +162,7 @@ pub struct Claims {
         let val = self.custom.get(key) else { return none }
         return when val {
             Int(n) { n }
+            Json(j) { j.as_int() }
             _ { none }
         }
     }
@@ -130,6 +172,7 @@ pub struct Claims {
         return when val {
             Float(n) { n }
             Int(n) { n as float }
+            Json(j) { j.as_num() }
             _ { none }
         }
     }
@@ -138,8 +181,29 @@ pub struct Claims {
         let val = self.custom.get(key) else { return none }
         return when val {
             Bool(b) { b }
+            Json(j) { j.as_bool() }
             _ { none }
         }
+    }
+
+    pub fn get_json(&self, key: &str) -> &json.Json? from self {
+        let val = self.custom.get(key) else { return none }
+        return when val {
+            Json(j) { j }
+            _ { none }
+        }
+    }
+
+    /// Returns `true` if a registered or custom claim named `key` is present.
+    pub fn has_claim(&self, key: &str) -> bool {
+        if key == "sub" { return self.sub.is_some() }
+        if key == "iss" { return self.iss.is_some() }
+        if key == "aud" { return !self.audiences.is_empty() || self.aud.is_some() }
+        if key == "exp" { return self.exp.is_some() }
+        if key == "nbf" { return self.nbf.is_some() }
+        if key == "iat" { return self.iat.is_some() }
+        if key == "jti" { return self.jti.is_some() }
+        return self.custom.contains(key)
     }
 
     pub fn to_json(&self) -> str {
@@ -151,7 +215,11 @@ pub struct Claims {
         if let v = &self.iss {
             append_json_pair(&mut out, &mut first, "iss", &json.stringify(v))
         }
-        if let v = &self.aud {
+        if self.audiences.len() > 1 {
+            append_json_pair(&mut out, &mut first, "aud", &json.stringify(&self.audiences))
+        } else if self.audiences.len() == 1 {
+            append_json_pair(&mut out, &mut first, "aud", &json.stringify(&self.audiences[0]))
+        } else if let v = &self.aud {
             append_json_pair(&mut out, &mut first, "aud", &json.stringify(v))
         }
         if let v = self.exp {
@@ -173,6 +241,7 @@ pub struct Claims {
                 Float(n) { n.is_finite() ? f"{n}" : str("null") }
                 Bool(b) { b ? str("true") : str("false") }
                 Null { str("null") }
+                Json(j) { j.to_text() }
             }
             append_json_pair(&mut out, &mut first, k, &encoded)
         }
@@ -208,13 +277,29 @@ pub struct Claims {
                 }
                 claims.iss = s.copy()
             } else if k == "aud" {
-                let s = v.as_str() else {
+                if let s = v.as_str() {
+                    claims.aud = s.copy()
+                    claims.audiences = [s.copy()]
+                } else if let arr = v.as_array() {
+                    let mut list: [str] = []
+                    list.reserve(arr.len())
+                    for elem in arr {
+                        let es = elem.as_str() else {
+                            fail JwtError.new(
+                                JwtErrorKind.InvalidPayload,
+                                str("`aud` array elements must all be strings"),
+                            )
+                        }
+                        list.push(es.copy())
+                    }
+                    claims.aud = list.is_empty() ? none : list[0].copy()
+                    claims.audiences = list
+                } else {
                     fail JwtError.new(
                         JwtErrorKind.InvalidPayload,
-                        str("`aud` claim must be a string"),
+                        str("`aud` claim must be a string or array of strings"),
                     )
                 }
-                claims.aud = s.copy()
             } else if k == "jti" {
                 let s = v.as_str() else {
                     fail JwtError.new(
@@ -259,7 +344,7 @@ pub struct Claims {
                 } else if v.is_null() {
                     claims.custom[k.copy()] = ClaimValue.Null
                 } else {
-                    claims.custom[k.copy()] = ClaimValue.Text(v.to_text())
+                    claims.custom[k.copy()] = ClaimValue.Json(v.copy())
                 }
             }
         }

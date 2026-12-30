@@ -1,12 +1,14 @@
 /// Supported JWT signing algorithms. `"none"` is intentionally rejected.
 pub enum Algorithm {
     Hs256
+    Hs384
     Hs512
     EdDsa
 
     pub fn name(&self) -> &str {
         return when self {
             Hs256 { "HS256" }
+            Hs384 { "HS384" }
             Hs512 { "HS512" }
             EdDsa { "EdDSA" }
         }
@@ -15,6 +17,7 @@ pub enum Algorithm {
     pub fn parse(text: &str) -> Algorithm? {
         return when text {
             "HS256" { Algorithm.Hs256 }
+            "HS384" { Algorithm.Hs384 }
             "HS512" { Algorithm.Hs512 }
             "EdDSA" { Algorithm.EdDsa }
             _ { none }
@@ -33,10 +36,15 @@ pub enum JwtErrorKind {
     InvalidPayload
     UnsupportedAlgorithm
     AlgorithmMismatch
+    UnsupportedCriticalHeader
     InvalidKey
+    InvalidJwk
+    KeyNotFound
     InvalidSignature
     Expired
     NotYetValid
+    TokenTooOld
+    IssuedInFuture
     MissingClaim
     ClaimMismatch
 }
@@ -60,14 +68,27 @@ pub struct Header {
     pub alg: Algorithm
     pub typ: str
     pub kid: str?
+    pub cty: str?
 
     pub fn new(alg: Algorithm) -> Header {
-        return Header(alg: alg, typ: str("JWT"), kid: none)
+        return Header(alg: alg, typ: str("JWT"), kid: none, cty: none)
+    }
+
+    pub fn with_typ(self, typ: &str) -> Header {
+        let mut next = self
+        next.typ = typ.copy()
+        return next
     }
 
     pub fn with_kid(self, kid: &str) -> Header {
         let mut next = self
         next.kid = kid.copy()
+        return next
+    }
+
+    pub fn with_cty(self, cty: &str) -> Header {
+        let mut next = self
+        next.cty = cty.copy()
         return next
     }
 }

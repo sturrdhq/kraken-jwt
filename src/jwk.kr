@@ -1,0 +1,242 @@
+import { decode_base64_url, encode_base64_url } from "std/encoding"
+import "std/json"
+
+/// JSON Web Key (RFC 7517 / RFC 8037) supporting `OKP` (`Ed25519`) and `oct` (HMAC) keys.
+pub struct Jwk {
+    pub kty: str
+    pub crv: str?
+    pub kid: str?
+    pub alg: str?
+    pub key_use: str?
+    pub x: str?
+    pub k: str?
+
+    /// Builds a public `OKP` / `Ed25519` JWK suitable for publishing in a JWKS endpoint.
+    pub fn from_ed25519_public(kid: str?, public_key: &[u8; 32]) -> Jwk {
+        let mut raw: [u8] = []
+        raw.reserve(32)
+        for b in public_key { raw.push(b) }
+        return Jwk(
+            kty: str("OKP"),
+            crv: str("Ed25519"),
+            kid: kid,
+            alg: str("EdDSA"),
+            key_use: str("sig"),
+            x: encode_base64_url(&raw),
+            k: none,
+        )
+    }
+
+    /// Builds a symmetric `oct` JWK for `HS256`, `HS384`, or `HS512`.
+    pub fn from_secret(kid: str?, alg: Algorithm, secret: &[u8]) -> Jwk {
+        return Jwk(
+            kty: str("oct"),
+            crv: none,
+            kid: kid,
+            alg: alg.name().copy(),
+            key_use: str("sig"),
+            x: none,
+            k: encode_base64_url(secret),
+        )
+    }
+
+    pub fn parse(text: &str) -> Jwk fails JwtError {
+        let parsed: json.Json = json.parse(text) else err {
+            fail JwtError.new(JwtErrorKind.InvalidJwk, f"invalid JWK JSON: {err}")
+        }
+        return try Jwk.from_json(&parsed)
+    }
+
+    pub fn from_json(val: &json.Json) -> Jwk fails JwtError {
+        if val.as_object().is_none() {
+            fail JwtError.new(JwtErrorKind.InvalidJwk, str("JWK must be a JSON object"))
+        }
+        let kty_v = val.get("kty") else {
+            fail JwtError.new(JwtErrorKind.InvalidJwk, str("JWK missing required `kty` field"))
+        }
+        let kty = kty_v.as_str() else {
+            fail JwtError.new(JwtErrorKind.InvalidJwk, str("JWK `kty` must be a string"))
+        }
+        return Jwk(
+            kty: kty.copy(),
+            crv: opt_json_str(val, "crv"),
+            kid: opt_json_str(val, "kid"),
+            alg: opt_json_str(val, "alg"),
+            key_use: opt_json_str(val, "use"),
+            x: opt_json_str(val, "x"),
+            k: opt_json_str(val, "k"),
+        )
+    }
+
+    pub fn to_json(&self) -> str {
+        let mut out = str("{")
+        let mut first = true
+        append_jwk_str(&mut out, &mut first, "kty", &self.kty)
+        if let v = &self.crv { append_jwk_str(&mut out, &mut first, "crv", v) }
+        if let v = &self.kid { append_jwk_str(&mut out, &mut first, "kid", v) }
+        if let v = &self.alg { append_jwk_str(&mut out, &mut first, "alg", v) }
+        if let v = &self.key_use { append_jwk_str(&mut out, &mut first, "use", v) }
+        if let v = &self.x { append_jwk_str(&mut out, &mut first, "x", v) }
+        if let v = &self.k { append_jwk_str(&mut out, &mut first, "k", v) }
+        out.push('}')
+        return out
+    }
+
+    /// Converts this JWK into a `VerifyingKey` for JWT signature verification.
+    pub fn to_verifying_key(&self) -> VerifyingKey fails JwtError {
+        if let u = &self.key_use {
+            if u != "sig" {
+                fail JwtError.new(
+                    JwtErrorKind.InvalidJwk,
+                    f"JWK `use` is '{u}', expected 'sig' for verification",
+                )
+            }
+        }
+        if self.kty == "OKP" {
+            let crv = &self.crv else {
+                fail JwtError.new(JwtErrorKind.InvalidJwk, str("OKP JWK missing `crv`"))
+            }
+            if crv != "Ed25519" {
+                fail JwtError.new(JwtErrorKind.InvalidJwk, f"unsupported OKP curve '{crv}'")
+            }
+            let x_b64 = &self.x else {
+                fail JwtError.new(
+                    JwtErrorKind.InvalidJwk,
+                    str("Ed25519 JWK missing `x` public key"),
+                )
+            }
+            let raw = decode_base64_url(x_b64) else {
+                fail JwtError.new(
+                    JwtErrorKind.InvalidJwk,
+                    str("Ed25519 JWK `x` is not valid base64url"),
+                )
+            }
+            if raw.len() != 32 {
+                fail JwtError.new(
+                    JwtErrorKind.InvalidJwk,
+                    f"Ed25519 JWK `x` must be 32 bytes, got {raw.len()}",
+                )
+            }
+            let mut pk: [u8; 32] = [0u8; 32]
+            for i in 0..32 { pk[i] = raw[i] }
+            return VerifyingKey.Ed25519Public(pk)
+        }
+        if self.kty == "oct" {
+            let k_b64 = &self.k else {
+                fail JwtError.new(JwtErrorKind.InvalidJwk, str("oct JWK missing `k` secret"))
+            }
+            let raw = decode_base64_url(k_b64) else {
+                fail JwtError.new(
+                    JwtErrorKind.InvalidJwk,
+                    str("oct JWK `k` is not valid base64url"),
+                )
+            }
+            return VerifyingKey.Secret(raw)
+        }
+        fail JwtError.new(JwtErrorKind.InvalidJwk, f"unsupported JWK key type '{self.kty}'")
+    }
+}
+
+/// JSON Web Key Set (`{"keys": [...]}`) for `kid`-based key lookup and rotation.
+pub struct JwkSet {
+    pub keys: [Jwk]
+
+    pub fn new(keys: [Jwk]) -> JwkSet {
+        return JwkSet(keys: keys)
+    }
+
+    pub fn add(&mut self, jwk: Jwk) {
+        self.keys.push(jwk)
+    }
+
+    pub fn parse(text: &str) -> JwkSet fails JwtError {
+        let parsed: json.Json = json.parse(text) else err {
+            fail JwtError.new(JwtErrorKind.InvalidJwk, f"invalid JWKS JSON: {err}")
+        }
+        let keys_v = parsed.get("keys") else {
+            fail JwtError.new(JwtErrorKind.InvalidJwk, str("JWKS object missing `keys` array"))
+        }
+        let arr = keys_v.as_array() else {
+            fail JwtError.new(JwtErrorKind.InvalidJwk, str("JWKS `keys` must be a JSON array"))
+        }
+        let mut keys: [Jwk] = []
+        keys.reserve(arr.len())
+        for item in arr {
+            keys.push(try Jwk.from_json(item))
+        }
+        return JwkSet(keys: keys)
+    }
+
+    pub fn to_json(&self) -> str {
+        let mut out = str("{\"keys\":[")
+        let mut i = 0usize
+        while i < self.keys.len() {
+            if i > 0 { out.push(',') }
+            out.push_str(&self.keys[i].to_json())
+            i += 1
+        }
+        out.push_str("]}")
+        return out
+    }
+
+    pub fn find(&self, kid: &str) -> &Jwk? from self {
+        let mut i = 0usize
+        while i < self.keys.len() {
+            if let k = &self.keys[i].kid {
+                if k == kid {
+                    return &self.keys[i]
+                }
+            }
+            i += 1
+        }
+        return none
+    }
+}
+
+/// Verifies a JWT by looking up its header `kid` inside `jwks`, checking key algorithm compatibility,
+/// and running full signature and claim verification.
+pub fn verify_with_jwks(
+    token: &str,
+    jwks: &JwkSet,
+    validation: &Validation,
+) -> Token fails JwtError {
+    let hdr = try decode_unverified_header(token)
+    let jwk = if let kid = &hdr.kid {
+        jwks.find(kid) else {
+            fail JwtError.new(JwtErrorKind.KeyNotFound, f"no JWK found with kid '{kid}'")
+        }
+    } else if jwks.keys.len() == 1 {
+        &jwks.keys[0]
+    } else {
+        fail JwtError.new(
+            JwtErrorKind.KeyNotFound,
+            str("JWT header has no `kid` and JWKS does not contain a unique key"),
+        )
+    }
+
+    if let jwk_alg = &jwk.alg {
+        if jwk_alg != hdr.alg.name() {
+            fail JwtError.new(
+                JwtErrorKind.AlgorithmMismatch,
+                f"token algorithm '{hdr.alg.name()}' does not match JWK algorithm '{jwk_alg}'",
+            )
+        }
+    }
+
+    let vkey = try jwk.to_verifying_key()
+    return try verify(token, &vkey, validation)
+}
+
+fn opt_json_str(obj: &json.Json, key: &str) -> str? {
+    let v = obj.get(key) else { return none }
+    let s = v.as_str() else { return none }
+    return s.copy()
+}
+
+fn append_jwk_str(out: &mut str, first: &mut bool, key: &str, val: &str) {
+    if !(*first) { out.push(',') }
+    *first = false
+    out.push_str(&json.stringify(key))
+    out.push(':')
+    out.push_str(&json.stringify(val))
+}

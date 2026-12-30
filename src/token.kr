@@ -45,28 +45,61 @@ pub enum VerifyingKey {
 /// Verification rules enforced when decoding a JWT.
 pub struct Validation {
     pub expected_alg: Algorithm
+    pub allowed_algs: [Algorithm]
     pub leeway_secs: int
     pub validate_exp: bool
     pub require_exp: bool
     pub validate_nbf: bool
+    pub check_iat_future: bool
+    pub max_age_secs: int?
     pub expected_iss: str?
+    pub allowed_issuers: [str]
     pub expected_aud: str?
+    pub allowed_audiences: [str]
     pub expected_sub: str?
+    pub expected_typ: str?
+    pub required_claims: [str]
     pub now_secs: int?
 
     /// Default validation for `alg`: checks `exp` and `nbf` when present, with 0s leeway.
     pub fn new(alg: Algorithm) -> Validation {
         return Validation(
-            expected_alg: alg,
+            expected_alg: alg.copy(),
+            allowed_algs: [alg],
             leeway_secs: 0,
             validate_exp: true,
             require_exp: false,
             validate_nbf: true,
+            check_iat_future: false,
+            max_age_secs: none,
             expected_iss: none,
+            allowed_issuers: [],
             expected_aud: none,
+            allowed_audiences: [],
             expected_sub: none,
+            expected_typ: none,
+            required_claims: [],
             now_secs: none,
         )
+    }
+
+    /// Creates a validation accepting any algorithm in `algs` (still rejecting `none` and unlisted algorithms).
+    pub fn allow_algs(algs: &[Algorithm]) -> Validation {
+        let first = algs.is_empty() ? Algorithm.Hs256 : algs[0].copy()
+        let mut list: [Algorithm] = []
+        list.reserve(algs.len())
+        for a in algs { list.push(a.copy()) }
+        let mut v = Validation.new(first)
+        v.allowed_algs = list
+        return v
+    }
+
+    pub fn also_allow(self, alg: Algorithm) -> Validation {
+        let mut next = self
+        if !next.allowed_algs.contains(&alg) {
+            next.allowed_algs.push(alg)
+        }
+        return next
     }
 
     pub fn leeway(self, secs: int) -> Validation {
@@ -81,21 +114,75 @@ pub struct Validation {
         return next
     }
 
+    /// Rejects tokens whose `iat` is in the future beyond `leeway_secs`.
+    pub fn validate_iat(self) -> Validation {
+        let mut next = self
+        next.check_iat_future = true
+        return next
+    }
+
+    /// Requires `iat` and enforces that `now - iat <= secs` (plus leeway) and `iat` is not in the future.
+    pub fn max_age(self, secs: int) -> Validation {
+        let mut next = self
+        next.max_age_secs = secs.max(0)
+        next.check_iat_future = true
+        return next
+    }
+
     pub fn issuer(self, iss: &str) -> Validation {
         let mut next = self
         next.expected_iss = iss.copy()
+        next.allowed_issuers = [iss.copy()]
+        return next
+    }
+
+    pub fn any_issuer(self, issuers: &[&str]) -> Validation {
+        let mut next = self
+        let mut list: [str] = []
+        list.reserve(issuers.len())
+        for i in issuers { list.push(i.copy()) }
+        next.expected_iss = none
+        next.allowed_issuers = list
         return next
     }
 
     pub fn audience(self, aud: &str) -> Validation {
         let mut next = self
         next.expected_aud = aud.copy()
+        next.allowed_audiences = [aud.copy()]
+        return next
+    }
+
+    /// Accepts tokens whose `aud` string or `aud` array contains at least one of `audiences`.
+    pub fn any_audience(self, audiences: &[&str]) -> Validation {
+        let mut next = self
+        let mut list: [str] = []
+        list.reserve(audiences.len())
+        for a in audiences { list.push(a.copy()) }
+        next.expected_aud = none
+        next.allowed_audiences = list
         return next
     }
 
     pub fn subject(self, sub: &str) -> Validation {
         let mut next = self
         next.expected_sub = sub.copy()
+        return next
+    }
+
+    /// Enforces a case-insensitive match on the JOSE header `typ` (e.g. `"at+jwt"`).
+    pub fn expected_typ(self, typ: &str) -> Validation {
+        let mut next = self
+        next.expected_typ = typ.copy()
+        return next
+    }
+
+    /// Requires every listed claim name (standard or custom) to exist in the token payload.
+    pub fn require_claims(self, names: &[&str]) -> Validation {
+        let mut next = self
+        for n in names {
+            next.required_claims.push(n.copy())
+        }
         return next
     }
 
@@ -150,6 +237,12 @@ pub fn sign_hs256(claims: &Claims, secret: &str) -> str fails JwtError {
     return try sign(&Header.new(Algorithm.Hs256), claims, &key)
 }
 
+/// Shorthand for signing `claims` with `HS384` and a shared string secret.
+pub fn sign_hs384(claims: &Claims, secret: &str) -> str fails JwtError {
+    let key = SigningKey.from_secret(secret)
+    return try sign(&Header.new(Algorithm.Hs384), claims, &key)
+}
+
 /// Shorthand for signing `claims` with `HS512` and a shared string secret.
 pub fn sign_hs512(claims: &Claims, secret: &str) -> str fails JwtError {
     let key = SigningKey.from_secret(secret)
@@ -185,7 +278,7 @@ pub fn decode_unverified_header(token: &str) -> Header fails JwtError {
     return try parse_header_json(header_text)
 }
 
-/// Verifies a JWT's algorithm, signature (in constant time), and configured claim checks.
+/// Verifies a JWT's algorithm, `crit`/`typ` headers, signature (in constant time), and configured claim checks.
 pub fn verify(token: &str, key: &VerifyingKey, validation: &Validation) -> Token fails JwtError {
     let parts = token.split(".")
     if parts.len() != 3 {
@@ -203,11 +296,20 @@ pub fn verify(token: &str, key: &VerifyingKey, validation: &Validation) -> Token
     }
     let header = try parse_header_json(header_text)
 
-    if header.alg != validation.expected_alg {
+    if !is_alg_allowed(&header.alg, validation) {
         fail JwtError.new(
             JwtErrorKind.AlgorithmMismatch,
-            f"token algorithm '{header.alg.name()}' does not match expected '{validation.expected_alg.name()}'",
+            f"token algorithm '{header.alg.name()}' is not allowed by validation policy",
         )
+    }
+
+    if let want_typ = &validation.expected_typ {
+        if header.typ.to_lower() != want_typ.to_lower() {
+            fail JwtError.new(
+                JwtErrorKind.InvalidHeader,
+                f"token header typ '{header.typ}' does not match expected '{want_typ}'",
+            )
+        }
     }
 
     let sig_bytes = decode_base64_url(parts[2]) else {
@@ -241,6 +343,20 @@ pub fn verify_hs256(token: &str, secret: &str) -> Token fails JwtError {
     return try verify(token, &key, &val)
 }
 
+/// Shorthand for verifying an `HS384` token with default `Validation`.
+pub fn verify_hs384(token: &str, secret: &str) -> Token fails JwtError {
+    let key = VerifyingKey.from_secret(secret)
+    let val = Validation.new(Algorithm.Hs384)
+    return try verify(token, &key, &val)
+}
+
+/// Shorthand for verifying an `HS512` token with default `Validation`.
+pub fn verify_hs512(token: &str, secret: &str) -> Token fails JwtError {
+    let key = VerifyingKey.from_secret(secret)
+    let val = Validation.new(Algorithm.Hs512)
+    return try verify(token, &key, &val)
+}
+
 /// Shorthand for verifying an `EdDSA` (Ed25519) token with default `Validation`.
 pub fn verify_ed25519(token: &str, public_key: &[u8; 32]) -> Token fails JwtError {
     let mut pk: [u8; 32] = [0u8; 32]
@@ -252,16 +368,38 @@ pub fn verify_ed25519(token: &str, public_key: &[u8; 32]) -> Token fails JwtErro
     return try verify(token, &key, &val)
 }
 
-fn encode_header_json(header: &Header) -> str {
-    if let kid = &header.kid {
-        return f"{{\"alg\":{json.stringify(header.alg.name())},\"typ\":{json.stringify(&header.typ)},\"kid\":{json.stringify(kid)}}}"
+fn is_alg_allowed(alg: &Algorithm, val: &Validation) -> bool {
+    if !val.allowed_algs.is_empty() {
+        return val.allowed_algs.contains(alg)
     }
-    return f"{{\"alg\":{json.stringify(header.alg.name())},\"typ\":{json.stringify(&header.typ)}}}"
+    return alg == &val.expected_alg
+}
+
+fn encode_header_json(header: &Header) -> str {
+    let mut out = f"{{\"alg\":{json.stringify(header.alg.name())},\"typ\":{json.stringify(&header.typ)}"
+    if let kid = &header.kid {
+        out.push_str(&f",\"kid\":{json.stringify(kid)}")
+    }
+    if let cty = &header.cty {
+        out.push_str(&f",\"cty\":{json.stringify(cty)}")
+    }
+    out.push('}')
+    return out
 }
 
 fn parse_header_json(text: &str) -> Header fails JwtError {
     let obj: json.Json = json.parse(text) else err {
         fail JwtError.new(JwtErrorKind.InvalidHeader, f"invalid header JSON: {err}")
+    }
+    if obj.as_object().is_none() {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header must be a JSON object"))
+    }
+    // RFC 7515 Section 4.1.11: reject any unknown critical header extensions.
+    if obj.get("crit").is_some() {
+        fail JwtError.new(
+            JwtErrorKind.UnsupportedCriticalHeader,
+            str("JWT header contains unsupported `crit` extension parameters"),
+        )
     }
     let alg_val = obj.get("alg") else {
         fail JwtError.new(JwtErrorKind.InvalidHeader, str("JWT header missing `alg`"))
@@ -281,7 +419,12 @@ fn parse_header_json(text: &str) -> Header fails JwtError {
     } else {
         none
     }
-    return Header(alg: alg, typ: typ, kid: kid)
+    let cty: str? = if let cv = obj.get("cty") {
+        if let cs = cv.as_str() { cs.copy() } else { none }
+    } else {
+        none
+    }
+    return Header(alg: alg, typ: typ, kid: kid, cty: cty)
 }
 
 fn compute_signature(alg: &Algorithm, input: &[u8], key: &SigningKey) -> [u8] fails JwtError {
@@ -294,6 +437,17 @@ fn compute_signature(alg: &Algorithm, input: &[u8], key: &SigningKey) -> [u8] fa
                 }
                 Ed25519Seed(_) {
                     fail JwtError.new(JwtErrorKind.InvalidKey, str("HS256 requires a Secret key"))
+                }
+            }
+        }
+        Hs384 {
+            when key {
+                Secret(sec) {
+                    let tag = hmac_sha384(sec, input)
+                    to_byte_list_48(&tag)
+                }
+                Ed25519Seed(_) {
+                    fail JwtError.new(JwtErrorKind.InvalidKey, str("HS384 requires a Secret key"))
                 }
             }
         }
@@ -340,6 +494,14 @@ fn verify_signature(
                 }
             }
         }
+        Hs384 {
+            when key {
+                Secret(sec) { hmac_sha384_verify(sec, input, sig) }
+                Ed25519Public(_) {
+                    fail JwtError.new(JwtErrorKind.InvalidKey, str("HS384 requires a Secret key"))
+                }
+            }
+        }
         Hs512 {
             when key {
                 Secret(sec) { crypto.hmac_sha512_verify(sec, input, sig) }
@@ -377,6 +539,11 @@ fn validate_claims(claims: &Claims, val: &Validation) fails JwtError {
     if val.require_exp && claims.exp.is_none() {
         fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `exp` claim"))
     }
+    for req in &val.required_claims {
+        if !claims.has_claim(req) {
+            fail JwtError.new(JwtErrorKind.MissingClaim, f"missing required claim `{req}`")
+        }
+    }
     if val.validate_exp {
         if let exp = claims.exp {
             if now - val.leeway_secs >= exp {
@@ -391,7 +558,33 @@ fn validate_claims(claims: &Claims, val: &Validation) fails JwtError {
             }
         }
     }
-    if let want_iss = &val.expected_iss {
+    if let max_age = val.max_age_secs {
+        let iat = claims.iat else {
+            fail JwtError.new(
+                JwtErrorKind.MissingClaim,
+                str("missing required `iat` claim for max_age check"),
+            )
+        }
+        if now - val.leeway_secs - iat > max_age {
+            fail JwtError.new(JwtErrorKind.TokenTooOld, str("token exceeds maximum allowed age"))
+        }
+    }
+    if val.check_iat_future {
+        if let iat = claims.iat {
+            if iat > now + val.leeway_secs {
+                fail JwtError.new(JwtErrorKind.IssuedInFuture, str("token `iat` is in the future"))
+            }
+        }
+    }
+
+    if !val.allowed_issuers.is_empty() {
+        let got = &claims.iss else {
+            fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `iss` claim"))
+        }
+        if !val.allowed_issuers.contains(got) {
+            fail JwtError.new(JwtErrorKind.ClaimMismatch, f"issuer '{got}' is not allowed")
+        }
+    } else if let want_iss = &val.expected_iss {
         let got = &claims.iss else {
             fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `iss` claim"))
         }
@@ -402,17 +595,33 @@ fn validate_claims(claims: &Claims, val: &Validation) fails JwtError {
             )
         }
     }
-    if let want_aud = &val.expected_aud {
-        let got = &claims.aud else {
+
+    if !val.allowed_audiences.is_empty() {
+        if claims.audiences.is_empty() && claims.aud.is_none() {
             fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `aud` claim"))
         }
-        if got != want_aud {
+        let mut matched = false
+        for want in &val.allowed_audiences {
+            if claims.has_audience(want) {
+                matched = true
+                break
+            }
+        }
+        if !matched {
+            fail JwtError.new(JwtErrorKind.ClaimMismatch, str("token audience is not allowed"))
+        }
+    } else if let want_aud = &val.expected_aud {
+        if claims.audiences.is_empty() && claims.aud.is_none() {
+            fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `aud` claim"))
+        }
+        if !claims.has_audience(want_aud) {
             fail JwtError.new(
                 JwtErrorKind.ClaimMismatch,
-                f"audience mismatch: expected '{want_aud}', got '{got}'",
+                f"audience mismatch: expected '{want_aud}'",
             )
         }
     }
+
     if let want_sub = &val.expected_sub {
         let got = &claims.sub else {
             fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `sub` claim"))
@@ -429,6 +638,13 @@ fn validate_claims(claims: &Claims, val: &Validation) fails JwtError {
 fn to_byte_list_32(arr: &[u8; 32]) -> [u8] {
     let mut out: [u8] = []
     out.reserve(32)
+    for b in arr { out.push(b) }
+    return out
+}
+
+fn to_byte_list_48(arr: &[u8; 48]) -> [u8] {
+    let mut out: [u8] = []
+    out.reserve(48)
     for b in arr { out.push(b) }
     return out
 }
