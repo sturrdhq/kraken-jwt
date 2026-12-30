@@ -1017,3 +1017,66 @@ test "JwkSet.parse rejects malformed JSON, missing keys array, and invalid eleme
         assert(rejected, f"expected '{raw}' to fail InvalidJwk")
     }
 }
+
+struct AuthPayload {
+    sub: str
+    role: str
+    org_id: int
+}
+
+test "everyday API: jwt.create, jwt.sign_map, jwt.check, jwt.encode_ttl, and jwt.decode" {
+    let quick = jwt.create("user-42", "secret", 3600) else err {
+        assert(false, f"create failed: {err}")
+        return
+    }
+    let c = jwt.check(&quick, "secret") else err {
+        assert(false, f"check failed: {err}")
+        return
+    }
+    assert((c.sub else "") == "user-42" && c.exp.is_some())
+
+    let mapped = jwt.sign_map(
+        &[str("sub"): str("u9"), str("role"): str("editor")],
+        "secret",
+        3600,
+    ) else _ {
+        assert(false)
+        return
+    }
+    let cm = jwt.check(&mapped, "secret") else _ {
+        assert(false)
+        return
+    }
+    assert((cm.sub else "") == "u9" && (cm.get_str("role") else "") == "editor")
+
+    // Direct struct encode_ttl -> decode
+    let tok = jwt.encode_ttl(
+        &AuthPayload(sub: str("ada"), role: str("admin"), org_id: 7),
+        "secret",
+        3600,
+    ) else err {
+        assert(false, f"encode_ttl failed: {err}")
+        return
+    }
+    let decoded: AuthPayload = jwt.decode(&tok, "secret") else err {
+        assert(false, f"decode failed: {err}")
+        return
+    }
+    assert(decoded.sub == "ada" && decoded.role == "admin" && decoded.org_id == 7)
+
+    // Expired encode_ttl (negative TTL) is rejected by decode
+    let expired = jwt.encode_ttl(
+        &AuthPayload(sub: str("ada"), role: str("admin"), org_id: 7),
+        "secret",
+        -10,
+    ) else _ {
+        assert(false)
+        return
+    }
+    let mut expired_rejected = false
+    let _: AuthPayload = jwt.decode(&expired, "secret") else err {
+        expired_rejected = err.kind == JwtErrorKind.Expired
+        AuthPayload(sub: str(""), role: str(""), org_id: 0)
+    }
+    assert(expired_rejected)
+}

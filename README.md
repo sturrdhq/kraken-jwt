@@ -1,6 +1,6 @@
 # jwt
 
-Pure-Kraken JWT and JWK/JWKS library supporting `HS256`, `HS384`, `HS512`, and `EdDSA` (Ed25519) with constant-time signature verification, multi-audience `aud`, nested JSON claims, `crit` header enforcement, and `kid`-based JWKS key rotation.
+Pure-Kraken JWT and JWK/JWKS library with a simple everyday API (`jwt.create`, `jwt.check`, `jwt.encode`/`jwt.decode` for plain structs, `jwt.sign_map`) and full advanced features (`HS256`/`HS384`/`HS512`/`EdDSA`, `Validation`, `crit` header enforcement, multi-audience `aud`, nested JSON claims, and `JwkSet` key rotation).
 
 ## Add to a project
 
@@ -8,40 +8,27 @@ Pure-Kraken JWT and JWK/JWKS library supporting `HS256`, `HS384`, `HS512`, and `
 kraken add github.com/sturrdhq/kraken-jwt
 ```
 
-## Example
+## Everyday example
 
 ```kraken
 import "jwt"
-import { Algorithm, Claims, Header, Jwk, JwkSet, SigningKey, Validation } from "jwt"
 
-fn main() fails str {
-    let seed = jwt.generate_ed25519_seed()
-    let pub_key = jwt.ed25519_public_key(&seed)
+struct AuthPayload { sub: str, role: str }
 
-    let claims = Claims.new()
-        .sub("user-42")
-        .iss("auth.example.com")
-        .aud_many(&["api", "billing"])
-        .expires_in(3600)
-        .set_str("role", "admin")
+fn main() fails jwt.JwtError {
+    // Sign and verify any plain struct in two lines
+    let token = try jwt.encode_ttl(&AuthPayload(sub: "user-42", role: "admin"), "my-secret", 3600)
+    let user: AuthPayload = try jwt.decode(&token, "my-secret")
+    print(user.sub, user.role)
 
-    let hdr = Header.new(Algorithm.EdDsa).with_kid("key-2027-01")
-    let token = try jwt.sign(&hdr, &claims, &SigningKey.from_ed25519_seed(seed))
-
-    let jwks = JwkSet.new([Jwk.from_ed25519_public(str("key-2027-01"), &pub_key)])
-    let val = Validation.new(Algorithm.EdDsa)
-        .issuer("auth.example.com")
-        .any_audience(&["billing"])
-        .require_exp()
-        .max_age(3600)
-    let verified = try jwt.verify_with_jwks(&token, &jwks, &val)
-    print(verified.claims.sub else "")
+    // Or quick map / subject helpers
+    let simple = try jwt.create("user-42", "my-secret", 3600)
+    let claims = try jwt.check(&simple, "my-secret")
+    print(claims.sub else "")
 }
 ```
 
 ## Features
 
-- Algorithms: `HS256`, `HS384` (pure-Kraken FIPS 180-4 SHA-384 + HMAC-SHA384), `HS512`, and `EdDSA` (Ed25519). Always rejects `alg=none` and enforces the verifier's allowed algorithm list.
-- RFC 7517 / RFC 8037 `Jwk` and `JwkSet` (`OKP` / `Ed25519` and `oct`) with JSON serialization, parsing, `kid` lookup, and `verify_with_jwks`.
-- RFC 7519 `Claims` supporting both single-string and array `aud`, plus lossless nested JSON objects/arrays via `set_json` / `get_json`.
-- RFC 7515 `crit` critical header rejection, `typ` enforcement, `allowed_algs`, `any_issuer`, `any_audience`, `require_claims`, `max_age`, `validate_iat`, and `leeway`.
+- **Simple front door:** `jwt.create(sub, secret, ttl)`, `jwt.sign_map(&map, secret, ttl)`, `jwt.check(&token, secret)`, and direct struct `jwt.encode(&val, secret)` / `jwt.encode_ttl(&val, secret, ttl)` / `jwt.decode[T](&token, secret)`.
+- **Full RFC 7515 / 7517 / 7519 / 8037 support:** `HS256`, `HS384` (pure-Kraken SHA-384), `HS512`, `EdDSA` (Ed25519), `Jwk`/`JwkSet`/`verify_with_jwks`, `crit` header rejection, multi-audience `aud`, nested JSON claims, `max_age`, `validate_iat`, `allowed_algs`, `any_issuer`, `any_audience`, and `require_claims`.
