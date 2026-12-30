@@ -1,7 +1,19 @@
 import { decode_base64_url, encode_base64_url } from "std/encoding"
 import "std/json"
 
-/// JSON Web Key (RFC 7517 / RFC 8037) supporting `OKP` (`Ed25519`) and `oct` (HMAC) keys.
+/// JSON Web Key (RFC 7517 and RFC 8037) supporting `OKP` (`Ed25519`) public keys and `oct` (HMAC) keys.
+///
+/// ```kraken
+/// import "jwt"
+/// import { Jwk } from "jwt"
+///
+/// fn public_jwk_json() -> str {
+///     let seed = jwt.generate_ed25519_seed()
+///     let pub_key = jwt.ed25519_public_key(&seed)
+///     let jwk = Jwk.from_ed25519_public(str("key-1"), &pub_key)
+///     return jwk.to_json()
+/// }
+/// ```
 pub struct Jwk {
     pub kty: str
     pub crv: str?
@@ -40,6 +52,7 @@ pub struct Jwk {
         )
     }
 
+    /// Parses a single JWK JSON string, failing with `JwtErrorKind.InvalidJwk` if malformed or missing `kty`.
     pub fn parse(text: &str) -> Jwk fails JwtError {
         let parsed: json.Json = json.parse(text) else err {
             fail JwtError.new(JwtErrorKind.InvalidJwk, f"invalid JWK JSON: {err}")
@@ -47,6 +60,7 @@ pub struct Jwk {
         return try Jwk.from_json(&parsed)
     }
 
+    /// Decodes a `Jwk` from a parsed `json.Json` object, failing with `JwtErrorKind.InvalidJwk` if `kty` is missing or not a string.
     pub fn from_json(val: &json.Json) -> Jwk fails JwtError {
         if val.as_object().is_none() {
             fail JwtError.new(JwtErrorKind.InvalidJwk, str("JWK must be a JSON object"))
@@ -68,6 +82,7 @@ pub struct Jwk {
         )
     }
 
+    /// Serializes this JWK into a compact JSON object string.
     pub fn to_json(&self) -> str {
         let mut out = str("{")
         let mut first = true
@@ -138,17 +153,33 @@ pub struct Jwk {
 }
 
 /// JSON Web Key Set (`{"keys": [...]}`) for `kid`-based key lookup and rotation.
+///
+/// ```kraken
+/// import "jwt"
+/// import { JwkSet } from "jwt"
+///
+/// fn lookup_key(jwks_json: &str) fails jwt.JwtError {
+///     let jwks = try JwkSet.parse(jwks_json)
+///     if let key = jwks.find("key-1") {
+///         print(key.kty)
+///     }
+/// }
+/// ```
 pub struct JwkSet {
     pub keys: [Jwk]
 
+    /// Creates a `JwkSet` from an initial list of `Jwk` entries.
     pub fn new(keys: [Jwk]) -> JwkSet {
         return JwkSet(keys: keys)
     }
 
+    /// Appends a `Jwk` entry to this key set.
     pub fn add(&mut self, jwk: Jwk) {
         self.keys.push(jwk)
     }
 
+    /// Parses a JWKS JSON document containing a `keys` array into a `JwkSet`.
+    /// Fails with `JwtErrorKind.InvalidJwk` if the JSON or any key entry is invalid.
     pub fn parse(text: &str) -> JwkSet fails JwtError {
         let parsed: json.Json = json.parse(text) else err {
             fail JwtError.new(JwtErrorKind.InvalidJwk, f"invalid JWKS JSON: {err}")
@@ -167,6 +198,7 @@ pub struct JwkSet {
         return JwkSet(keys: keys)
     }
 
+    /// Serializes this key set as a compact `{"keys":[...]}` JSON string.
     pub fn to_json(&self) -> str {
         let mut out = str("{\"keys\":[")
         let mut i = 0usize
@@ -179,6 +211,7 @@ pub struct JwkSet {
         return out
     }
 
+    /// Returns the first key in the set matching `kid`, or `none` if no key matches.
     pub fn find(&self, kid: &str) -> &Jwk? from self {
         let mut i = 0usize
         while i < self.keys.len() {
@@ -195,6 +228,19 @@ pub struct JwkSet {
 
 /// Verifies a JWT by looking up its header `kid` inside `jwks`, checking key algorithm compatibility,
 /// and running full signature and claim verification.
+///
+/// If the header omits `kid`, verification succeeds only when `jwks` contains a single key.
+///
+/// ```kraken
+/// import "jwt"
+/// import { Algorithm, JwkSet, Validation } from "jwt"
+///
+/// fn verify_incoming(token: &str, jwks_json: &str) -> jwt.Token fails jwt.JwtError {
+///     let jwks = try JwkSet.parse(jwks_json)
+///     let policy = Validation.new(Algorithm.EdDsa).issuer("auth.example.com")
+///     return try jwt.verify_with_jwks(token, &jwks, &policy)
+/// }
+/// ```
 pub fn verify_with_jwks(
     token: &str,
     jwks: &JwkSet,

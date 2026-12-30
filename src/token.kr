@@ -9,6 +9,7 @@ pub enum SigningKey {
     Secret([u8])
     Ed25519Seed([u8; 32])
 
+    /// Creates an HMAC `SigningKey.Secret` from the UTF-8 bytes of `secret`.
     pub fn from_secret(secret: &str) -> SigningKey {
         let mut bytes: [u8] = []
         bytes.reserve(secret.len())
@@ -18,6 +19,7 @@ pub enum SigningKey {
         return SigningKey.Secret(bytes)
     }
 
+    /// Creates an Ed25519 `SigningKey.Ed25519Seed` from a 32-byte private signing seed.
     pub fn from_ed25519_seed(seed: [u8; 32]) -> SigningKey {
         return SigningKey.Ed25519Seed(seed)
     }
@@ -28,6 +30,7 @@ pub enum VerifyingKey {
     Secret([u8])
     Ed25519Public([u8; 32])
 
+    /// Creates an HMAC `VerifyingKey.Secret` from the UTF-8 bytes of `secret`.
     pub fn from_secret(secret: &str) -> VerifyingKey {
         let mut bytes: [u8] = []
         bytes.reserve(secret.len())
@@ -37,12 +40,30 @@ pub enum VerifyingKey {
         return VerifyingKey.Secret(bytes)
     }
 
+    /// Creates an Ed25519 `VerifyingKey.Ed25519Public` from a 32-byte public key.
     pub fn from_ed25519_public(public_key: [u8; 32]) -> VerifyingKey {
         return VerifyingKey.Ed25519Public(public_key)
     }
 }
 
 /// Verification rules enforced when decoding a JWT.
+///
+/// Start with `Validation.new` or `Validation.allow_algs` and chain checks for
+/// leeway, issuer, audience, subject, token age, header `typ`, and required claims.
+///
+/// ```kraken
+/// import { Algorithm, Validation } from "jwt"
+///
+/// fn api_validation() -> Validation {
+///     return Validation
+///         .new(Algorithm.Hs256)
+///         .leeway(30)
+///         .require_exp()
+///         .issuer("auth.example.com")
+///         .audience("api")
+///         .require_claims(&["sub", "role"])
+/// }
+/// ```
 pub struct Validation {
     pub expected_alg: Algorithm
     pub allowed_algs: [Algorithm]
@@ -94,6 +115,7 @@ pub struct Validation {
         return v
     }
 
+    /// Adds `alg` to the list of algorithms accepted by this validation policy.
     pub fn also_allow(self, alg: Algorithm) -> Validation {
         let mut next = self
         if !next.allowed_algs.contains(&alg) {
@@ -102,12 +124,15 @@ pub struct Validation {
         return next
     }
 
+    /// Sets the clock-skew tolerance in seconds applied to `exp`, `nbf`, `iat`, and `max_age` checks.
+    /// Negative values are clamped to `0`.
     pub fn leeway(self, secs: int) -> Validation {
         let mut next = self
         next.leeway_secs = secs.max(0)
         return next
     }
 
+    /// Requires the token payload to include an `exp` claim, failing with `JwtErrorKind.MissingClaim` if absent.
     pub fn require_exp(self) -> Validation {
         let mut next = self
         next.require_exp = true
@@ -129,6 +154,7 @@ pub struct Validation {
         return next
     }
 
+    /// Requires the token `iss` claim to equal `iss`.
     pub fn issuer(self, iss: &str) -> Validation {
         let mut next = self
         next.expected_iss = iss.copy()
@@ -136,6 +162,7 @@ pub struct Validation {
         return next
     }
 
+    /// Requires the token `iss` claim to match at least one value in `issuers`.
     pub fn any_issuer(self, issuers: &[&str]) -> Validation {
         let mut next = self
         let mut list: [str] = []
@@ -146,6 +173,7 @@ pub struct Validation {
         return next
     }
 
+    /// Requires the token `aud` claim to contain `aud`.
     pub fn audience(self, aud: &str) -> Validation {
         let mut next = self
         next.expected_aud = aud.copy()
@@ -164,6 +192,7 @@ pub struct Validation {
         return next
     }
 
+    /// Requires the token `sub` claim to equal `sub`.
     pub fn subject(self, sub: &str) -> Validation {
         let mut next = self
         next.expected_sub = sub.copy()
@@ -218,6 +247,18 @@ pub fn ed25519_public_key(seed: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Signs `header` and `claims` into a compact `header.payload.signature` JWT string.
+///
+/// ```kraken
+/// import "jwt"
+/// import { Algorithm, Claims, Header, SigningKey } from "jwt"
+///
+/// fn sign_eddsa() -> str fails jwt.JwtError {
+///     let seed = jwt.generate_ed25519_seed()
+///     let hdr = Header.new(Algorithm.EdDsa).with_kid("key-1")
+///     let claims = Claims.new().sub("user-42").expires_in(3600)
+///     return try jwt.sign(&hdr, &claims, &SigningKey.from_ed25519_seed(seed))
+/// }
+/// ```
 pub fn sign(header: &Header, claims: &Claims, key: &SigningKey) -> str fails JwtError {
     let header_json = encode_header_json(header)
     let payload_json = claims.to_json()
@@ -279,6 +320,17 @@ pub fn decode_unverified_header(token: &str) -> Header fails JwtError {
 }
 
 /// Verifies a JWT's algorithm, `crit`/`typ` headers, signature (in constant time), and configured claim checks.
+///
+/// ```kraken
+/// import "jwt"
+/// import { Algorithm, Validation, VerifyingKey } from "jwt"
+///
+/// fn verify_api_token(token: &str, secret: &str) -> jwt.Token fails jwt.JwtError {
+///     let key = VerifyingKey.from_secret(secret)
+///     let policy = Validation.new(Algorithm.Hs256).issuer("auth.example.com").require_exp()
+///     return try jwt.verify(token, &key, &policy)
+/// }
+/// ```
 pub fn verify(token: &str, key: &VerifyingKey, validation: &Validation) -> Token fails JwtError {
     let parts = token.split(".")
     if parts.len() != 3 {
@@ -664,12 +716,37 @@ pub fn claims() -> Claims {
 }
 
 /// Signs a standard HS256 auth token for subject `sub` valid for `ttl_secs`.
+///
+/// ```kraken
+/// import "jwt"
+///
+/// fn issue_and_check() fails jwt.JwtError {
+///     let token = try jwt.create("user-42", "my-secret", 3600)
+///     let claims = try jwt.check(&token, "my-secret")
+///     print(claims.sub else "")
+/// }
+/// ```
 pub fn create(sub: &str, secret: &str, ttl_secs: int) -> str fails JwtError {
     let c = Claims.new().sub(sub).expires_in(ttl_secs)
     return try sign_hs256(&c, secret)
 }
 
-/// Signs a plain string map (`&["sub": "42", "role": "admin"]`) as an HS256 JWT valid for `ttl_secs`.
+/// Signs a plain string map as an HS256 JWT valid for `ttl_secs`.
+///
+/// Entries for `"sub"`, `"iss"`, `"aud"`, and `"jti"` populate registered claims;
+/// all other entries are stored as string custom claims.
+///
+/// ```kraken
+/// import "jwt"
+///
+/// fn issue_session() -> str fails jwt.JwtError {
+///     return try jwt.sign_map(
+///         &[str("sub"): str("user-42"), str("role"): str("admin")],
+///         "my-secret",
+///         3600,
+///     )
+/// }
+/// ```
 pub fn sign_map(fields: &[str: str], secret: &str, ttl_secs: int) -> str fails JwtError {
     let mut c = Claims.new().expires_in(ttl_secs)
     for k, v in fields {
@@ -690,6 +767,15 @@ pub fn sign_map(fields: &[str: str], secret: &str, ttl_secs: int) -> str fails J
 }
 
 /// Verifies an HS256 token with `secret` and returns its decoded `Claims` directly.
+///
+/// ```kraken
+/// import "jwt"
+///
+/// fn read_role(token: &str, secret: &str) -> str fails jwt.JwtError {
+///     let claims = try jwt.check(token, secret)
+///     return (claims.get_str("role") else "guest").copy()
+/// }
+/// ```
 pub fn check(token: &str, secret: &str) -> Claims fails JwtError {
     let tok = try verify_hs256(token, secret)
     return tok.claims
@@ -707,7 +793,22 @@ pub fn encode[T](payload: &T, secret: &str) -> str fails JwtError {
     return f"{signing_input}.{encode_base64_url(&sig_bytes)}"
 }
 
-/// Signs any plain Kraken struct `T` as an HS256 JWT, adding `iat` and `exp = iat + ttl_secs`.
+/// Signs any plain Kraken struct `T` as an HS256 JWT, adding `iat` and `exp = iat + ttl_secs`
+/// unless those fields are already present on the struct.
+///
+/// ```kraken
+/// import "jwt"
+///
+/// struct AuthPayload {
+///     sub: str
+///     role: str
+/// }
+///
+/// fn issue_struct_token() -> str fails jwt.JwtError {
+///     let payload = AuthPayload(sub: str("user-42"), role: str("admin"))
+///     return try jwt.encode_ttl(&payload, "my-secret", 3600)
+/// }
+/// ```
 pub fn encode_ttl[T](payload: &T, secret: &str, ttl_secs: int) -> str fails JwtError {
     let raw = json.stringify(payload)
     let parsed: json.Json = json.parse(&raw) else err {
@@ -740,6 +841,20 @@ pub fn encode_ttl[T](payload: &T, secret: &str, ttl_secs: int) -> str fails JwtE
 }
 
 /// Verifies an HS256 JWT (`exp`/`nbf`/`crit`/signature) and decodes its payload directly into struct `T`.
+///
+/// ```kraken
+/// import "jwt"
+///
+/// struct AuthPayload {
+///     sub: str
+///     role: str
+/// }
+///
+/// fn decode_struct_token(token: &str) -> AuthPayload fails jwt.JwtError {
+///     let user: AuthPayload = try jwt.decode(token, "my-secret")
+///     return user
+/// }
+/// ```
 pub fn decode[T](token: &str, secret: &str) -> T fails JwtError {
     let _ = try verify_hs256(token, secret)
     let parts = token.split(".")

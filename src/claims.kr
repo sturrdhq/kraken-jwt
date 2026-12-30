@@ -11,7 +11,24 @@ pub enum ClaimValue {
     Json(json.Json)
 }
 
-/// Registered RFC 7519 claims (including single or multi-audience `aud`) plus typed & nested JSON custom claims.
+/// Registered RFC 7519 claims (including single or multi-audience `aud`) plus typed and nested JSON custom claims.
+///
+/// ```kraken
+/// import "jwt"
+/// import { Claims } from "jwt"
+///
+/// fn issue_token() -> str fails jwt.JwtError {
+///     let claims = Claims
+///         .new()
+///         .sub("user-42")
+///         .iss("auth.example.com")
+///         .aud("api")
+///         .expires_in(3600)
+///         .set_str("role", "admin")
+///         .set_int("org_id", 7)
+///     return try jwt.sign_hs256(&claims, "my-secret")
+/// }
+/// ```
 pub struct Claims {
     pub sub: str?
     pub iss: str?
@@ -23,6 +40,7 @@ pub struct Claims {
     pub jti: str?
     pub custom: [str: ClaimValue]
 
+    /// Creates an empty `Claims` builder with no registered or custom fields set.
     pub fn new() -> Claims {
         return Claims(
             sub: none,
@@ -37,12 +55,14 @@ pub struct Claims {
         )
     }
 
+    /// Sets the registered `sub` (subject) claim.
     pub fn sub(self, value: &str) -> Claims {
         let mut next = self
         next.sub = value.copy()
         return next
     }
 
+    /// Sets the registered `iss` (issuer) claim.
     pub fn iss(self, value: &str) -> Claims {
         let mut next = self
         next.iss = value.copy()
@@ -85,24 +105,28 @@ pub struct Claims {
         return false
     }
 
+    /// Sets the registered `jti` (JWT ID) claim.
     pub fn jti(self, value: &str) -> Claims {
         let mut next = self
         next.jti = value.copy()
         return next
     }
 
+    /// Sets the registered `exp` (expiration time) claim as a Unix timestamp in seconds.
     pub fn exp(self, unix_secs: int) -> Claims {
         let mut next = self
         next.exp = unix_secs
         return next
     }
 
+    /// Sets the registered `nbf` (not before) claim as a Unix timestamp in seconds.
     pub fn nbf(self, unix_secs: int) -> Claims {
         let mut next = self
         next.nbf = unix_secs
         return next
     }
 
+    /// Sets the registered `iat` (issued at) claim as a Unix timestamp in seconds.
     pub fn iat(self, unix_secs: int) -> Claims {
         let mut next = self
         next.iat = unix_secs
@@ -118,24 +142,28 @@ pub struct Claims {
         return next
     }
 
+    /// Stores a string custom claim under `key`.
     pub fn set_str(self, key: &str, value: &str) -> Claims {
         let mut next = self
         next.custom[key.copy()] = ClaimValue.Text(value.copy())
         return next
     }
 
+    /// Stores an integer custom claim under `key`.
     pub fn set_int(self, key: &str, value: int) -> Claims {
         let mut next = self
         next.custom[key.copy()] = ClaimValue.Int(value)
         return next
     }
 
+    /// Stores a floating-point custom claim under `key`.
     pub fn set_float(self, key: &str, value: float) -> Claims {
         let mut next = self
         next.custom[key.copy()] = ClaimValue.Float(value)
         return next
     }
 
+    /// Stores a boolean custom claim under `key`.
     pub fn set_bool(self, key: &str, value: bool) -> Claims {
         let mut next = self
         next.custom[key.copy()] = ClaimValue.Bool(value)
@@ -149,6 +177,7 @@ pub struct Claims {
         return next
     }
 
+    /// Reads a string custom claim by `key`, returning `none` if missing or not a string.
     pub fn get_str(&self, key: &str) -> &str? from self {
         let val = self.custom.get(key) else { return none }
         return when val {
@@ -158,6 +187,7 @@ pub struct Claims {
         }
     }
 
+    /// Reads an integer custom claim by `key`, returning `none` if missing or not an integer.
     pub fn get_int(&self, key: &str) -> int? {
         let val = self.custom.get(key) else { return none }
         return when val {
@@ -167,6 +197,7 @@ pub struct Claims {
         }
     }
 
+    /// Reads a numeric custom claim by `key` as a `float` (promoting integers), or returns `none` if missing or non-numeric.
     pub fn get_float(&self, key: &str) -> float? {
         let val = self.custom.get(key) else { return none }
         return when val {
@@ -177,6 +208,7 @@ pub struct Claims {
         }
     }
 
+    /// Reads a boolean custom claim by `key`, returning `none` if missing or not a boolean.
     pub fn get_bool(&self, key: &str) -> bool? {
         let val = self.custom.get(key) else { return none }
         return when val {
@@ -186,6 +218,7 @@ pub struct Claims {
         }
     }
 
+    /// Borrows a nested `json.Json` custom claim stored under `key`, or returns `none` if missing or stored as a scalar variant.
     pub fn get_json(&self, key: &str) -> &json.Json? from self {
         let val = self.custom.get(key) else { return none }
         return when val {
@@ -206,6 +239,7 @@ pub struct Claims {
         return self.custom.contains(key)
     }
 
+    /// Serializes all present registered and custom claims into a compact JSON object string.
     pub fn to_json(&self) -> str {
         let mut out = str("{")
         let mut first = true
@@ -249,6 +283,8 @@ pub struct Claims {
         return out
     }
 
+    /// Parses a JWT payload JSON object string into `Claims`.
+    /// Fails with `JwtErrorKind.InvalidPayload` if the JSON is malformed or any registered claim has the wrong type.
     pub fn from_json(text: &str) -> Claims fails JwtError {
         let parsed: json.Json = json.parse(text) else err {
             fail JwtError.new(JwtErrorKind.InvalidPayload, f"invalid claims JSON: {err}")

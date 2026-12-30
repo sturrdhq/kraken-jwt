@@ -1,10 +1,11 @@
-/// Supported JWT signing algorithms. `"none"` is intentionally rejected.
+/// Supported JWT signing algorithms. `"none"` is rejected.
 pub enum Algorithm {
     Hs256
     Hs384
     Hs512
     EdDsa
 
+    /// Returns the standard JOSE algorithm identifier string (such as `"HS256"` or `"EdDSA"`).
     pub fn name(&self) -> &str {
         return when self {
             Hs256 { "HS256" }
@@ -14,6 +15,7 @@ pub enum Algorithm {
         }
     }
 
+    /// Parses a JOSE algorithm name into an `Algorithm`, returning `none` for unsupported values including `"none"`.
     pub fn parse(text: &str) -> Algorithm? {
         return when text {
             "HS256" { Algorithm.Hs256 }
@@ -50,10 +52,27 @@ pub enum JwtErrorKind {
 }
 
 /// Structured JWT error with a machine-readable `kind` and human-readable `message`.
+///
+/// ```kraken
+/// import "jwt"
+///
+/// fn handle_token(token: &str) {
+///     let claims = jwt.check(token, "my-secret") else err {
+///         when err.kind {
+///             Expired { print("token expired") }
+///             InvalidSignature { print("bad signature") }
+///             _ { print(err.message) }
+///         }
+///         return
+///     }
+///     print(claims.sub else "")
+/// }
+/// ```
 pub struct JwtError {
     pub kind: JwtErrorKind
     pub message: str
 
+    /// Creates a `JwtError` with the given error category and human-readable message.
     pub fn new(kind: JwtErrorKind, message: str) -> JwtError {
         return JwtError(kind: kind, message: message)
     }
@@ -63,29 +82,41 @@ impl Debug for JwtError {
     fn string(&self) -> str { return self.message.copy() }
 }
 
-/// Decoded or outgoing JOSE header.
+/// Decoded or outgoing JOSE header carrying `alg`, `typ`, and optional `kid` and `cty` fields.
+///
+/// ```kraken
+/// import { Algorithm, Header } from "jwt"
+///
+/// fn build_header() -> Header {
+///     return Header.new(Algorithm.EdDsa).with_typ("at+jwt").with_kid("key-2026-01")
+/// }
+/// ```
 pub struct Header {
     pub alg: Algorithm
     pub typ: str
     pub kid: str?
     pub cty: str?
 
+    /// Creates a JOSE header for `alg` with `typ` set to `"JWT"` and no `kid` or `cty`.
     pub fn new(alg: Algorithm) -> Header {
         return Header(alg: alg, typ: str("JWT"), kid: none, cty: none)
     }
 
+    /// Sets the JOSE `typ` (token type) header parameter, such as `"at+jwt"`.
     pub fn with_typ(self, typ: &str) -> Header {
         let mut next = self
         next.typ = typ.copy()
         return next
     }
 
+    /// Sets the JOSE `kid` (key ID) header parameter used for key lookup and rotation.
     pub fn with_kid(self, kid: &str) -> Header {
         let mut next = self
         next.kid = kid.copy()
         return next
     }
 
+    /// Sets the JOSE `cty` (content type) header parameter.
     pub fn with_cty(self, cty: &str) -> Header {
         let mut next = self
         next.cty = cty.copy()

@@ -184,7 +184,8 @@ pub fn hmac_sha384(key: &[u8], data: &[u8]) -> [u8; 48] {
     return sha384(&outer_in)
 }
 
-/// Verifies an HMAC-SHA384 tag in constant time.
+/// Verifies an HMAC-SHA384 tag against `sig` in constant time.
+/// Returns `false` if `sig` is not 48 bytes or does not match.
 pub fn hmac_sha384_verify(key: &[u8], data: &[u8], sig: &[u8]) -> bool {
     if sig.len() != 48 {
         return false
