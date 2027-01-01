@@ -1142,3 +1142,100 @@ test "a token without an expiry needs allow_no_expiry" {
     }
     assert(false, "a token that never ends was accepted")
 }
+
+fn signed_by_hand(payload: &str, secret: &str) -> str {
+    let head = encode_base64_url("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".bytes())
+    let input = f"{head}.{encode_base64_url(payload.bytes())}"
+    let tag = crypto.hmac_sha256(secret.bytes(), input.bytes())
+    let mut raw: [u8] = []
+    for b in tag { raw.push(b) }
+    return f"{input}.{encode_base64_url(&raw)}"
+}
+
+test "a custom claim can't have the name of a registered one" {
+    let later = Claims.new().exp(2000).set_int("exp", 99999999999)
+    let _ = jwt.sign_hs256(&later, "a secret") else err {
+        assert(err.kind == JwtErrorKind.InvalidPayload)
+        assert(err.message.contains("`exp` is a registered claim"))
+        let other = Claims.new().sub("ada").set_str("sub", "admin").expires_in(60)
+        let _ = jwt.sign_hs256(&other, "a secret") else err {
+            assert(err.message.contains("`sub`"))
+            let _ = jwt.sign_map(&[str("exp"): str("5")], "a secret", 60) else err {
+                assert(err.message.contains("`exp`"))
+                return
+            }
+            assert(false, "sign_map signed a second exp")
+            return
+        }
+        assert(false, "signed a second sub")
+        return
+    }
+    assert(false, "signed a second exp")
+}
+
+test "a token with a claim that is in it twice is refused" {
+    let val = Validation.new(Algorithm.Hs256).at_time(1000)
+    let key = VerifyingKey.from_secret("a secret")
+    let once = signed_by_hand("{\"sub\":\"ada\",\"exp\":2000}", "a secret")
+    let _ = jwt.verify(&once, &key, &val) else err {
+        assert(false, err.message)
+        return
+    }
+    for payload in [
+        "{\"exp\":500,\"exp\":2000}",
+        "{\"sub\":\"ada\",\"exp\":2000,\"sub\":\"admin\"}",
+        "{\"exp\":2000,\"r\":1,\"r\":2}",
+    ] {
+        let twice = signed_by_hand(payload, "a secret")
+        let _ = jwt.verify(&twice, &key, &val) else err {
+            assert(err.kind == JwtErrorKind.InvalidPayload)
+            assert(err.message.contains("twice"))
+            continue
+        }
+        assert(false, f"accepted {payload}")
+    }
+}
+
+test "max_age refuses a very old iat" {
+    let key = VerifyingKey.from_secret("a secret")
+    let val = Validation.new(Algorithm.Hs256).at_time(1000).leeway(10).max_age(100)
+    let young = signed_by_hand("{\"exp\":2000,\"iat\":950}", "a secret")
+    let _ = jwt.verify(&young, &key, &val) else err {
+        assert(false, err.message)
+        return
+    }
+    for iat in ["889", "-9223372036854775807", "-9223372036854775808"] {
+        let old = signed_by_hand(f"{{\"exp\":2000,\"iat\":{iat}}}", "a secret")
+        let _ = jwt.verify(&old, &key, &val) else err {
+            assert(err.kind == JwtErrorKind.TokenTooOld, f"{iat}: {err.message}")
+            continue
+        }
+        assert(false, f"accepted iat {iat}")
+    }
+}
+
+struct Session {
+    sub: str
+    exp: int
+}
+
+test "jwt.encode needs an exp, so that jwt.decode takes its tokens" {
+    let _ = jwt.encode(
+        &AuthPayload(sub: str("ada"), role: str("admin"), org_id: 7),
+        "a secret",
+    ) else err {
+        assert(err.kind == JwtErrorKind.MissingClaim)
+        assert(err.message.contains("encode_ttl"))
+        let tok = jwt.encode(&Session(sub: str("ada"), exp: 99999999999), "a secret") else err {
+            assert(false, err.message)
+            return
+        }
+        let back: Session = jwt.decode(&tok, "a secret") else err {
+            assert(false, err.message)
+            return
+        }
+        assert(back.sub == "ada" && back.exp == 99999999999)
+        return
+    }
+    assert(false, "encode made a token that decode refuses")
+}

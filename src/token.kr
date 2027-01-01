@@ -269,6 +269,7 @@ pub fn ed25519_public_key(seed: &[u8; 32]) -> [u8; 32] {
 /// }
 /// ```
 pub fn sign(header: &Header, claims: &Claims, key: &SigningKey) -> str fails JwtError {
+    try check_custom_names(claims)
     let header_json = encode_header_json(header)
     let payload_json = claims.to_json()
 
@@ -279,6 +280,19 @@ pub fn sign(header: &Header, claims: &Claims, key: &SigningKey) -> str fails Jwt
     let sig_bytes = try compute_signature(&header.alg, signing_input.bytes(), key)
     let s_b64 = encode_base64_url(&sig_bytes)
     return f"{signing_input}.{s_b64}"
+}
+
+/// A custom claim with the name of a registered one would put that name twice into the token, and the checker
+/// would take the later one: `.exp(2000).set_int("exp", ..)` would sign the second expiry.
+fn check_custom_names(claims: &Claims) fails JwtError {
+    for name in ["sub", "iss", "aud", "exp", "nbf", "iat", "jti"] {
+        if claims.custom.contains(name) {
+            fail JwtError.new(
+                JwtErrorKind.InvalidPayload,
+                f"`{name}` is a registered claim, so it can't also be a custom one: set it with `.{name}(..)`",
+            )
+        }
+    }
 }
 
 /// Shorthand for signing `claims` with `HS256` and a shared string secret.
@@ -653,7 +667,8 @@ fn validate_claims(claims: &Claims, val: &Validation) fails JwtError {
                 str("missing required `iat` claim for max_age check"),
             )
         }
-        if now - val.leeway_secs - iat > max_age {
+        // The `iat` of the token stays out of the arithmetic, so that a very old one can't overflow into a young one.
+        if iat < now - val.leeway_secs - max_age {
             fail JwtError.new(JwtErrorKind.TokenTooOld, str("token exceeds maximum allowed age"))
         }
     }
@@ -817,9 +832,22 @@ pub fn check(token: &str, secret: &str) -> Claims fails JwtError {
     return tok.claims
 }
 
-/// Signs any plain Kraken struct `T` as an HS256 JWT payload.
+/// Signs any plain Kraken struct `T` as an HS256 JWT payload. The struct needs an `exp`, because `jwt.decode` refuses
+/// a token that never ends; `jwt.encode_ttl` adds one.
 pub fn encode[T](payload: &T, secret: &str) -> str fails JwtError {
     let payload_json = json.stringify(payload)
+    let parsed: json.Json = json.parse(&payload_json) else err {
+        fail JwtError.new(JwtErrorKind.InvalidPayload, f"invalid payload JSON: {err}")
+    }
+    let has_exp = if let exp = parsed.get("exp") { exp.as_int().is_some() } else { false }
+    if !has_exp {
+        fail JwtError.new(
+            JwtErrorKind.MissingClaim,
+            str(
+                "the payload has no `exp` with a whole number, so the token would never end: use `jwt.encode_ttl`",
+            ),
+        )
+    }
     let hdr_json = encode_header_json(&Header.new(Algorithm.Hs256))
     let h_b64 = encode_base64_url(hdr_json.bytes())
     let p_b64 = encode_base64_url(payload_json.bytes())

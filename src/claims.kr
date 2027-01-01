@@ -293,8 +293,17 @@ pub struct Claims {
             fail JwtError.new(JwtErrorKind.InvalidPayload, str("JWT payload must be a JSON object"))
         }
         let mut claims = Claims.new()
+        // A name that is there twice could be read as two values: the checks might see one and the program the other.
+        let mut seen: [str: bool] = [:]
         for entry in entries {
             let k = &entry.name
+            if seen.contains(k) {
+                fail JwtError.new(
+                    JwtErrorKind.InvalidPayload,
+                    f"the claim `{k}` is in the token twice",
+                )
+            }
+            seen[k.copy()] = true
             let v = &entry.value
             if k == "sub" {
                 let s = v.as_str() else {
