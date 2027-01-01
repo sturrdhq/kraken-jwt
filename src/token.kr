@@ -82,14 +82,15 @@ pub struct Validation {
     pub required_claims: [str]
     pub now_secs: int?
 
-    /// Default validation for `alg`: checks `exp` and `nbf` when present, with 0s leeway.
+    /// Default validation for `alg`: the token needs an `exp` that isn't over, and `nbf` is checked if it is there, with 0s
+    /// leeway. `allow_no_expiry` also takes tokens without an end.
     pub fn new(alg: Algorithm) -> Validation {
         return Validation(
             expected_alg: alg.copy(),
             allowed_algs: [alg],
             leeway_secs: 0,
             validate_exp: true,
-            require_exp: false,
+            require_exp: true,
             validate_nbf: true,
             check_iat_future: false,
             max_age_secs: none,
@@ -132,7 +133,15 @@ pub struct Validation {
         return next
     }
 
+    /// Also accepts tokens without `exp`. Such a token is valid until the key changes, even if it was stolen.
+    pub fn allow_no_expiry(self) -> Validation {
+        let mut next = self
+        next.require_exp = false
+        return next
+    }
+
     /// Requires the token payload to include an `exp` claim, failing with `JwtErrorKind.MissingClaim` if absent.
+    /// This is the default, and undoes `allow_no_expiry`.
     pub fn require_exp(self) -> Validation {
         let mut next = self
         next.require_exp = true
@@ -479,11 +488,22 @@ fn parse_header_json(text: &str) -> Header fails JwtError {
     return Header(alg: alg, typ: typ, kid: kid, cty: cty)
 }
 
+/// An empty secret is no secret: anybody can sign with it. It usually comes from a setting that is missing.
+fn check_secret(secret: &[u8]) fails JwtError {
+    if secret.is_empty() {
+        fail JwtError.new(
+            JwtErrorKind.InvalidKey,
+            str("the secret is empty, so anybody could make a valid token"),
+        )
+    }
+}
+
 fn compute_signature(alg: &Algorithm, input: &[u8], key: &SigningKey) -> [u8] fails JwtError {
     return when alg {
         Hs256 {
             when key {
                 Secret(sec) {
+                    try check_secret(sec)
                     let tag = crypto.hmac_sha256(sec, input)
                     to_byte_list_32(&tag)
                 }
@@ -495,6 +515,7 @@ fn compute_signature(alg: &Algorithm, input: &[u8], key: &SigningKey) -> [u8] fa
         Hs384 {
             when key {
                 Secret(sec) {
+                    try check_secret(sec)
                     let tag = hmac_sha384(sec, input)
                     to_byte_list_48(&tag)
                 }
@@ -506,6 +527,7 @@ fn compute_signature(alg: &Algorithm, input: &[u8], key: &SigningKey) -> [u8] fa
         Hs512 {
             when key {
                 Secret(sec) {
+                    try check_secret(sec)
                     let tag = crypto.hmac_sha512(sec, input)
                     to_byte_list_64(&tag)
                 }
@@ -540,7 +562,10 @@ fn verify_signature(
     return when alg {
         Hs256 {
             when key {
-                Secret(sec) { crypto.hmac_sha256_verify(sec, input, sig) }
+                Secret(sec) {
+                    try check_secret(sec)
+                    crypto.hmac_sha256_verify(sec, input, sig)
+                }
                 Ed25519Public(_) {
                     fail JwtError.new(JwtErrorKind.InvalidKey, str("HS256 requires a Secret key"))
                 }
@@ -548,7 +573,10 @@ fn verify_signature(
         }
         Hs384 {
             when key {
-                Secret(sec) { hmac_sha384_verify(sec, input, sig) }
+                Secret(sec) {
+                    try check_secret(sec)
+                    hmac_sha384_verify(sec, input, sig)
+                }
                 Ed25519Public(_) {
                     fail JwtError.new(JwtErrorKind.InvalidKey, str("HS384 requires a Secret key"))
                 }
@@ -556,7 +584,10 @@ fn verify_signature(
         }
         Hs512 {
             when key {
-                Secret(sec) { crypto.hmac_sha512_verify(sec, input, sig) }
+                Secret(sec) {
+                    try check_secret(sec)
+                    crypto.hmac_sha512_verify(sec, input, sig)
+                }
                 Ed25519Public(_) {
                     fail JwtError.new(JwtErrorKind.InvalidKey, str("HS512 requires a Secret key"))
                 }
@@ -589,7 +620,12 @@ fn validate_claims(claims: &Claims, val: &Validation) fails JwtError {
     let now = val.now_secs else (clock.now_ms() / 1000)
 
     if val.require_exp && claims.exp.is_none() {
-        fail JwtError.new(JwtErrorKind.MissingClaim, str("missing required `exp` claim"))
+        fail JwtError.new(
+            JwtErrorKind.MissingClaim,
+            str(
+                "the token has no `exp`, so it would never end: sign it with an expiry, or use `allow_no_expiry()`",
+            ),
+        )
     }
     for req in &val.required_claims {
         if !claims.has_claim(req) {

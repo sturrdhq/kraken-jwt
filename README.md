@@ -32,3 +32,12 @@ fn main() fails jwt.JwtError {
 
 - **Simple front door:** `jwt.create(sub, secret, ttl)`, `jwt.sign_map(&map, secret, ttl)`, `jwt.check(&token, secret)`, and direct struct `jwt.encode(&val, secret)` / `jwt.encode_ttl(&val, secret, ttl)` / `jwt.decode[T](&token, secret)`.
 - **Full RFC 7515 / 7517 / 7519 / 8037 support:** `HS256`, `HS384` (pure-Kraken SHA-384), `HS512`, `EdDSA` (Ed25519), `Jwk`/`JwkSet`/`verify_with_jwks`, `crit` header rejection, multi-audience `aud`, nested JSON claims, `max_age`, `validate_iat`, `allowed_algs`, `any_issuer`, `any_audience`, and `require_claims`.
+
+## What it refuses
+
+- **An empty secret**, for signing and for checking. It usually means that a setting is missing, and anybody could make a valid token.
+- **A token without an expiry.** `Validation.new(..).allow_no_expiry()` accepts one if you really need it. Until 0.3, such tokens were accepted by default.
+
+## License
+
+[MIT](LICENSE)

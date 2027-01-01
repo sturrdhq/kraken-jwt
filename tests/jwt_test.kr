@@ -13,6 +13,7 @@ import {
 } from "jwt"
 import { decode_base64_url, encode_base64_url, encode_hex } from "std/encoding"
 import "std/json"
+import "std/crypto"
 
 fn verify_err(token: &str, key: &VerifyingKey, val: &Validation) -> JwtError? {
     let _ = jwt.verify(token, key, val) else err { return err }
@@ -325,7 +326,7 @@ test "EdDSA header preserves kid, typ, and cty and rejects wrong public key" {
     let e = verify_err(
         &token,
         &VerifyingKey.from_ed25519_public(other_pk),
-        &Validation.new(Algorithm.EdDsa),
+        &Validation.new(Algorithm.EdDsa).allow_no_expiry(),
     ) else {
         assert(false)
         return
@@ -335,7 +336,7 @@ test "EdDSA header preserves kid, typ, and cty and rejects wrong public key" {
     let ok = jwt.verify(
         &token,
         &VerifyingKey.from_ed25519_public(pk),
-        &Validation.new(Algorithm.EdDsa),
+        &Validation.new(Algorithm.EdDsa).allow_no_expiry(),
     ) else _ {
         assert(false)
         return
@@ -358,7 +359,7 @@ test "multi-audience aud array serializes, parses, and validates with audience a
     let ok1 = jwt.verify(
         &tok,
         &key,
-        &Validation.new(Algorithm.Hs256).audience("billing"),
+        &Validation.new(Algorithm.Hs256).allow_no_expiry().audience("billing"),
     ) else err {
         assert(false, f"audience match failed: {err}")
         return
@@ -370,7 +371,7 @@ test "multi-audience aud array serializes, parses, and validates with audience a
     let ok2 = jwt.verify(
         &tok,
         &key,
-        &Validation.new(Algorithm.Hs256).any_audience(&["mobile", "admin"]),
+        &Validation.new(Algorithm.Hs256).allow_no_expiry().any_audience(&["mobile", "admin"]),
     ) else err {
         assert(false, f"any_audience failed: {err}")
         return
@@ -381,7 +382,7 @@ test "multi-audience aud array serializes, parses, and validates with audience a
     let bad = verify_err(
         &tok,
         &key,
-        &Validation.new(Algorithm.Hs256).any_audience(&["mobile", "desktop"]),
+        &Validation.new(Algorithm.Hs256).allow_no_expiry().any_audience(&["mobile", "desktop"]),
     ) else {
         assert(false)
         return
@@ -399,7 +400,7 @@ test "single audience aud serializes as compact string and matches any_audience"
     let ok = jwt.verify(
         &tok,
         &VerifyingKey.from_secret("k"),
-        &Validation.new(Algorithm.Hs256).any_audience(&["web", "payments"]),
+        &Validation.new(Algorithm.Hs256).allow_no_expiry().any_audience(&["web", "payments"]),
     ) else _ {
         assert(false)
         return
@@ -437,7 +438,11 @@ test "nested JSON custom claims (objects and arrays) roundtrip losslessly" {
         assert(false)
         return
     }
-    let verified = jwt.verify_hs256(&tok, "secret") else err {
+    let verified = jwt.verify(
+        &tok,
+        &VerifyingKey.from_secret("secret"),
+        &Validation.new(Algorithm.Hs256).allow_no_expiry(),
+    ) else err {
         assert(false, f"verify failed: {err}")
         return
     }
@@ -546,7 +551,7 @@ test "JwkSet supports multi-key rotation, kid lookup, and verify_with_jwks" {
         return
     }
 
-    let policy = Validation.allow_algs(&[Algorithm.EdDsa, Algorithm.Hs384])
+    let policy = Validation.allow_algs(&[Algorithm.EdDsa, Algorithm.Hs384]).allow_no_expiry()
     assert(
         ((jwt.verify_with_jwks(&t1, &parsed, &policy) else _ {
             assert(false)
@@ -577,7 +582,7 @@ test "verify_with_jwks rejects missing kid, unknown kid, and JWK alg mismatch" {
         Jwk.from_ed25519_public(str("k1"), &jwt.ed25519_public_key(&s1)),
         Jwk.from_ed25519_public(str("k2"), &jwt.ed25519_public_key(&s2)),
     ])
-    let val = Validation.allow_algs(&[Algorithm.EdDsa, Algorithm.Hs256])
+    let val = Validation.allow_algs(&[Algorithm.EdDsa, Algorithm.Hs256]).allow_no_expiry()
 
     // Unknown kid -> KeyNotFound
     let tok_unknown = jwt.sign(
@@ -696,7 +701,7 @@ test "Validation allow_algs and also_allow permit listed algorithms and reject o
     }
     let key = VerifyingKey.from_secret("k")
 
-    let policy = Validation.new(Algorithm.Hs256).also_allow(Algorithm.Hs384)
+    let policy = Validation.new(Algorithm.Hs256).allow_no_expiry().also_allow(Algorithm.Hs384)
     assert(verify_err(&t256, &key, &policy).is_none())
     assert(verify_err(&t384, &key, &policy).is_none())
     let e512 = verify_err(&t512, &key, &policy) else {
@@ -715,9 +720,17 @@ test "Validation expected_typ enforces case-insensitive JOSE typ header" {
     let key = VerifyingKey.from_secret("k")
 
     assert(
-        verify_err(&tok, &key, &Validation.new(Algorithm.Hs256).expected_typ("AT+JWT")).is_none(),
+        verify_err(
+            &tok,
+            &key,
+            &Validation.new(Algorithm.Hs256).allow_no_expiry().expected_typ("AT+JWT"),
+        ).is_none(),
     )
-    let e = verify_err(&tok, &key, &Validation.new(Algorithm.Hs256).expected_typ("JWT")) else {
+    let e = verify_err(
+        &tok,
+        &key,
+        &Validation.new(Algorithm.Hs256).allow_no_expiry().expected_typ("JWT"),
+    ) else {
         assert(false)
         return
     }
@@ -739,6 +752,7 @@ test "Validation any_issuer and require_claims enforce allow-lists and required 
 
     let ok_val = Validation
         .new(Algorithm.Hs256)
+        .allow_no_expiry()
         .any_issuer(&["https://auth-us.example", "https://auth-eu.example"])
         .require_claims(&["sub", "jti", "tenant"])
     assert(verify_err(&tok, &key, &ok_val).is_none())
@@ -746,7 +760,7 @@ test "Validation any_issuer and require_claims enforce allow-lists and required 
     let bad_iss = verify_err(
         &tok,
         &key,
-        &Validation.new(Algorithm.Hs256).any_issuer(&["https://auth-us.example"]),
+        &Validation.new(Algorithm.Hs256).allow_no_expiry().any_issuer(&["https://auth-us.example"]),
     ) else {
         assert(false)
         return
@@ -756,7 +770,10 @@ test "Validation any_issuer and require_claims enforce allow-lists and required 
     let bad_req = verify_err(
         &tok,
         &key,
-        &Validation.new(Algorithm.Hs256).require_claims(&["sub", "missing_claim"]),
+        &Validation
+            .new(Algorithm.Hs256)
+            .allow_no_expiry()
+            .require_claims(&["sub", "missing_claim"]),
     ) else {
         assert(false)
         return
@@ -1079,4 +1096,49 @@ test "everyday API: jwt.create, jwt.sign_map, jwt.check, jwt.encode_ttl, and jwt
         AuthPayload(sub: str(""), role: str(""), org_id: 0)
     }
     assert(expired_rejected)
+}
+
+test "an empty secret is refused for signing and for checking" {
+    let claims = Claims.new().sub("admin").expires_in(3600)
+    for alg in [Algorithm.Hs256, Algorithm.Hs384, Algorithm.Hs512] {
+        let _ = jwt.sign(&Header.new(alg.copy()), &claims, &SigningKey.from_secret("")) else err {
+            assert(err.kind == JwtErrorKind.InvalidKey)
+            continue
+        }
+        assert(false, "signed with an empty secret")
+    }
+
+    // Somebody else can still make such a token: HMAC takes an empty key.
+    let head = encode_base64_url("{\"alg\":\"HS256\",\"typ\":\"JWT\"}".bytes())
+    let body = encode_base64_url("{\"sub\":\"admin\",\"exp\":99999999999}".bytes())
+    let input = f"{head}.{body}"
+    let tag = crypto.hmac_sha256(&[], input.bytes())
+    let mut raw: [u8] = []
+    for b in tag { raw.push(b) }
+    let forged = f"{input}.{encode_base64_url(&raw)}"
+    let _ = jwt.check(&forged, "") else err {
+        assert(err.kind == JwtErrorKind.InvalidKey)
+        return
+    }
+    assert(false, "a forged token was accepted")
+}
+
+test "a token without an expiry needs allow_no_expiry" {
+    let token = jwt.sign_hs256(&Claims.new().sub("ada"), "a secret") else err {
+        assert(false, err.message)
+        return
+    }
+    let key = VerifyingKey.from_secret("a secret")
+    let open_end = Validation.new(Algorithm.Hs256).allow_no_expiry()
+    let taken = jwt.verify(&token, &key, &open_end) else err {
+        assert(false, err.message)
+        return
+    }
+    assert((taken.claims.sub else "") == "ada")
+    let _ = jwt.check(&token, "a secret") else err {
+        assert(err.kind == JwtErrorKind.MissingClaim)
+        assert(err.message.contains("allow_no_expiry"))
+        return
+    }
+    assert(false, "a token that never ends was accepted")
 }
