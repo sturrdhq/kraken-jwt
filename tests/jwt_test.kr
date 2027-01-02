@@ -1239,3 +1239,38 @@ test "jwt.encode needs an exp, so that jwt.decode takes its tokens" {
     }
     assert(false, "encode made a token that decode refuses")
 }
+
+fn with_header(header: &str) -> JwtError? {
+    let token = f"{encode_base64_url(header.bytes())}.e30.AAAA"
+    let _ = jwt.decode_unverified_header(&token) else err { return err }
+    return none
+}
+
+test "names in the header and in a key have to be texts" {
+    for name in &["typ", "kid", "cty"] {
+        for value in &["1", "true", "[]", "{}", "[\"JWT\"]"] {
+            let said = with_header(&f"{{\"alg\":\"HS256\",\"{name}\":{value}}}") else {
+                assert(false, f"{name}: {value}")
+                continue
+            }
+            assert(
+                said.kind == JwtErrorKind.InvalidHeader && said.message.contains(name),
+                said.message,
+            )
+        }
+        assert(with_header(&f"{{\"alg\":\"HS256\",\"{name}\":null}}").is_none())
+        assert(with_header(&f"{{\"alg\":\"HS256\",\"{name}\":\"x\"}}").is_none())
+    }
+    for name in &["crv", "kid", "alg", "use", "x", "k"] {
+        let _ = Jwk.parse(&f"{{\"kty\":\"oct\",\"{name}\":7}}") else err {
+            assert(err.kind == JwtErrorKind.InvalidJwk && err.message.contains(name), err.message)
+            continue
+        }
+        assert(false, name)
+    }
+    let key = Jwk.parse("{\"kty\":\"oct\",\"use\":null}") else err {
+        assert(false, err.message)
+        return
+    }
+    assert(key.key_use.is_none())
+}

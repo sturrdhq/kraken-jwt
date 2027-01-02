@@ -488,18 +488,20 @@ fn parse_header_json(text: &str) -> Header fails JwtError {
             f"unsupported JWT algorithm '{alg_str}'",
         )
     }
-    let typ = if let tv = obj.get("typ") { (tv.as_str() else "JWT").copy() } else { str("JWT") }
-    let kid: str? = if let kv = obj.get("kid") {
-        if let ks = kv.as_str() { ks.copy() } else { none }
-    } else {
-        none
-    }
-    let cty: str? = if let cv = obj.get("cty") {
-        if let cs = cv.as_str() { cs.copy() } else { none }
-    } else {
-        none
-    }
+    let typ = (try header_text(&obj, "typ")) else str("JWT")
+    let kid = try header_text(&obj, "kid")
+    let cty = try header_text(&obj, "cty")
     return Header(alg: alg, typ: typ, kid: kid, cty: cty)
+}
+
+/// A text in the header that can be missing. Another type is an error, or a token could hide which key it means.
+fn header_text(obj: &json.Json, name: &str) -> str? fails JwtError {
+    let value = obj.get(name) else { return none }
+    if value.is_null() { return none }
+    let text = value.as_str() else {
+        fail JwtError.new(JwtErrorKind.InvalidHeader, f"JWT header `{name}` must be a string")
+    }
+    return text.copy()
 }
 
 /// An empty secret is no secret: anybody can sign with it. It usually comes from a setting that is missing.

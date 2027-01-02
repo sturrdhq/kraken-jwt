@@ -73,12 +73,12 @@ pub struct Jwk {
         }
         return Jwk(
             kty: kty.copy(),
-            crv: opt_json_str(val, "crv"),
-            kid: opt_json_str(val, "kid"),
-            alg: opt_json_str(val, "alg"),
-            key_use: opt_json_str(val, "use"),
-            x: opt_json_str(val, "x"),
-            k: opt_json_str(val, "k"),
+            crv: try opt_json_str(val, "crv"),
+            kid: try opt_json_str(val, "kid"),
+            alg: try opt_json_str(val, "alg"),
+            key_use: try opt_json_str(val, "use"),
+            x: try opt_json_str(val, "x"),
+            k: try opt_json_str(val, "k"),
         )
     }
 
@@ -273,9 +273,13 @@ pub fn verify_with_jwks(
     return try verify(token, &vkey, validation)
 }
 
-fn opt_json_str(obj: &json.Json, key: &str) -> str? {
+/// A text that can be missing. Another type is an error, or a key that isn't for signatures could look like one for everything.
+fn opt_json_str(obj: &json.Json, key: &str) -> str? fails JwtError {
     let v = obj.get(key) else { return none }
-    let s = v.as_str() else { return none }
+    if v.is_null() { return none }
+    let s = v.as_str() else {
+        fail JwtError.new(JwtErrorKind.InvalidJwk, f"JWK `{key}` must be a string")
+    }
     return s.copy()
 }
 
