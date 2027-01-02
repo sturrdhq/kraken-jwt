@@ -15,7 +15,7 @@ import "jwt"
 
 struct AuthPayload { sub: str, role: str }
 
-fn main() fails jwt.JwtError {
+fn main() fails str {
     // Sign and verify any plain struct in two lines
     let token = try jwt.encode_ttl(&AuthPayload(sub: "user-42", role: "admin"), "my-secret", 3600)
     let user: AuthPayload = try jwt.decode(&token, "my-secret")
